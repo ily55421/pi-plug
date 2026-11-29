@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.trajectory",
   "name": "轨迹回放",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "把历史会话回放成时间线：按用户消息推导的 turn 分组、工具调用链、思考块、逐轮 token/时长徽章与可拖动的播放头。只读本地会话转录本，不联网、不写入宿主数据。",
   "i18n": {
     "en": {

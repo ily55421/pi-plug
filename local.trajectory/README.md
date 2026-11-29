@@ -92,6 +92,18 @@ PluginScaffold 模板改动说明：由 panel-basic 改为停靠视图——mani
 `ui.panel` → `ui.view` + `contributes.views`，删除模板的 `renderer/` 目录。
 **权限形状变化需在插件页对该插件执行一次「重新加载」才会生效。**
 
+## 视觉改版（0.2.0）
+
+- 精炼整体视觉系统：更清晰的层次、更呼吸的间距、更明确的强调色，加入轻微的
+  深度（渐变 / 高光 / 阴影）与微交互（hover / active / focus、平滑过渡）。
+- turn 单元更高、token 柱更醒目（渐变 + 基线），选中态带强调色描边与光晕；
+  压缩切分线带圆点记号。
+- 会话列表选中态加左侧强调竖条；工具卡头部着色；徽章 / 图例 / 滚动条统一精修。
+- 修复 `details` 折叠内容复用 `.body` 类导致的弹性布局泄漏（改为块级布局）。
+- 新增键盘 focus-visible 焦点环与 `prefers-reduced-motion` 适配。
+- **未改动任何 class 钩子与 DOM 结构**；CSP、dark/light 双主题、
+  诚信标注（derived / measured）与全部数据通道保持不变。
+
 ## License
 
 MIT

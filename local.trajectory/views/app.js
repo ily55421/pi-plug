@@ -261,7 +261,61 @@
     $("inspector").hidden = false;
   }
 
-  /* --------------------------------------------------------------- 主题 */
+  const THEME_TOKENS = new Set([
+    "--ds-bg-inset",
+    "--ds-bg-under",
+    "--ds-bg-primary",
+    "--ds-bg-secondary",
+    "--ds-bg-tertiary",
+    "--ds-bg-hover",
+    "--ds-bg-active",
+    "--ds-text-primary",
+    "--ds-text-secondary",
+    "--ds-text-muted",
+    "--ds-text-faint",
+    "--ds-border-default",
+    "--ds-border-subtle",
+    "--ds-border-strong",
+    "--ds-accent",
+    "--ds-accent-hover",
+    "--ds-accent-soft",
+    "--ds-success",
+    "--ds-warning",
+    "--ds-error",
+    "--ds-info",
+    "--font-sans",
+    "--font-mono",
+  ]);
+
+  function applyPluginTheme(pluginTheme, base) {
+    const root = document.documentElement;
+    for (const token of THEME_TOKENS) root.style.removeProperty(token);
+    if (!pluginTheme || typeof pluginTheme.css !== "string") return;
+    if (pluginTheme.base && pluginTheme.base !== base) return;
+
+    // 主题 CSS 已由宿主清理；这里只提取明确允许的根级设计 token，
+    // 不将主题选择器应用到插件 DOM，避免无关样式泄漏到回放界面。
+    const css = pluginTheme.css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const rulePattern = /([^{}]+)\{([^{}]*)\}/g;
+    const selectorPattern = /^:root(?:\s*\[\s*data-theme\s*=\s*["']?(dark|light)["']?\s*\])?$/i;
+    let rule;
+    while ((rule = rulePattern.exec(css))) {
+      const selectors = rule[1].split(",").map((selector) => selector.trim());
+      const rootThemes = selectors
+        .map((selector) => selectorPattern.exec(selector))
+        .filter(Boolean);
+      if (!rootThemes.length) continue;
+      if (!rootThemes.some((match) => !match[1] || match[1].toLowerCase() === base)) continue;
+
+      const declarationPattern = /(--[\w-]+)\s*:\s*([^;{}]+)\s*;?/g;
+      let declaration;
+      while ((declaration = declarationPattern.exec(rule[2]))) {
+        const token = declaration[1];
+        const value = declaration[2].replace(/\s*!important\s*$/i, "").trim();
+        if (THEME_TOKENS.has(token) && value) root.style.setProperty(token, value);
+      }
+    }
+  }
 
   function applyAppearance(ap) {
     const base = ap && (ap.base === "light" || ap.base === "dark") ? ap.base : null;
@@ -271,6 +325,8 @@
     if (document.documentElement.dataset.base !== resolved) {
       document.documentElement.dataset.base = resolved;
     }
+    document.documentElement.dataset.theme = resolved;
+    applyPluginTheme(ap && ap.pluginTheme, resolved);
     const locale = ap && typeof ap.locale === "string" ? ap.locale : "";
     const prevLang = state.lang;
     state.lang = /^en/i.test(locale) ? "en" : "zh";
