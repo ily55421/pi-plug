@@ -165,29 +165,30 @@ function planFormat(input) {
     return { format: false, reason: "path is in a generated or dependency directory", filePath };
   }
 
-  const formatter = formatterFor(filePath);
-  if (!formatter) {
+  const ext = String(filePath).toLowerCase().match(/\.[^\\/.]+$/)?.[0];
+  const candidates = FORMATTERS.filter((entry) => entry.extensions.includes(ext));
+  if (!candidates.length) {
     return { format: false, reason: "no formatter for this extension", filePath };
   }
 
-  // 需要项目依赖/配置的，确认它真的在，否则可能是全局版的同名命令在乱跑。
-  const needs = formatter.requiresProjectDependency ?? formatter.requiresProjectConfig ?? null;
-  if (needs) {
+  let rejected;
+  for (const formatter of candidates) {
+    const needs = formatter.requiresProjectDependency ?? formatter.requiresProjectConfig ?? null;
+    if (!needs) return { format: true, reason: "ok", formatter, filePath };
     if (typeof exists !== "function") {
-      return { format: false, reason: `needs ${needs} in the project but existence could not be checked`, filePath, formatter };
+      rejected ??= { format: false, reason: `needs ${needs} in the project but existence could not be checked`, filePath, formatter };
+      continue;
     }
     let present = false;
     try {
       present = exists(needs) === true;
     } catch {
-      present = false;
+      // 单个候选检查失败仍可考虑后续已配置的 formatter。
     }
-    if (!present) {
-      return { format: false, reason: `project does not declare ${needs}`, filePath, formatter };
-    }
+    if (present) return { format: true, reason: "ok", formatter, filePath };
+    rejected ??= { format: false, reason: `project does not declare ${needs}`, filePath, formatter };
   }
-
-  return { format: true, reason: "ok", formatter, filePath };
+  return rejected;
 }
 
 /** 只保留有意义的扩展名清单，给报告用。 */
@@ -238,6 +239,204 @@ function formatNotice(input) {
   return lines.join("\n");
 }
 
+/**
+ * 把用户填的 `verifyCommand` 拆成命令与参数。
+ *
+ * 为什么需要拆：`pi.exec(command, args)` 的第一个参数是**可执行文件名**，
+ * 不是一行 shell 命令。把 `npm run check` 整串传进去会去找名叫
+ * "npm run check" 的程序，必然 ENOENT —— 那样「验证」永远失败，
+ * 而失败原因看起来像项目问题，极难排查。
+ *
+ * 按空白切分，单/双引号内不切；拒绝未闭合引号与 shell 运算符。
+ * 刻意**不支持**管道、重定向、`&&` —— 那是 shell 的活，插件里没有 shell；
+ * 需要复合命令的用户应该写进 package.json 的 script。
+ */
+function customChecker(command) {
+  const text = String(command ?? "").trim();
+  const parts = [];
+  let current = "";
+  let quote = "";
+  let started = false;
+  const invalid = (error) => ({ id: "custom", command: "", args: [], error });
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (quote) {
+      if (char === quote) quote = "";
+      else if (quote === '"' && char === "\\" && text[i + 1] === '"') current += text[++i];
+      else current += char;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      started = true;
+    } else if (/\s/.test(char)) {
+      if (started) parts.push(current);
+      current = "";
+      started = false;
+    } else {
+      if (/[|&<>;]/.test(char)) return invalid("Shell operators are unsupported; use a project script.");
+      current += char;
+      started = true;
+    }
+  }
+  if (quote) return invalid("Unclosed quote in verifyCommand.");
+  if (started) parts.push(current);
+  if (!parts[0]) return invalid("verifyCommand has no executable.");
+  return {
+    id: "custom",
+    command: parts[0],
+    args: parts.slice(1),
+    fileScoped: parts.slice(1).some((part) => part.includes("{file}")),
+    requiresProjectDependency: null,
+  };
+}
+
+/* ------------------------------------------------------------------ 验证 */
+
+/** 验证命令超时。比格式化宽松（tsc 冷启动慢），仍远小于宿主 30 秒窗口。 */
+const VERIFY_TIMEOUT_MS = 12000;
+
+/** 验证输出并入结果时的截断长度：够模型读懂错误，又不撑爆上下文。 */
+const MAX_VERIFY_OUTPUT = 1600;
+
+/** 内置 checker 表：只收「项目声明了依赖才跑」的，与 FORMATTERS 同一纪律。 */
+const CHECKERS = [
+  {
+    id: "tsc",
+    extensions: [".ts", ".tsx", ".mts", ".cts"],
+    command: "tsc",
+    args: ["--noEmit", "--pretty", "false"],
+    fileScoped: false,
+    requiresProjectDependency: "typescript",
+  },
+];
+
+/** 按扩展名找 checker；没有就返回 null。 */
+function checkerFor(filePath) {
+  const lower = String(filePath ?? "").toLowerCase();
+  const dot = lower.lastIndexOf(".");
+  if (dot === -1) return null;
+  const ext = lower.slice(dot);
+  return CHECKERS.find((entry) => entry.extensions.includes(ext)) ?? null;
+}
+/**
+ * 决定「这次编辑之后该不该跑验证」。
+ *
+ * 与 `planFormat` 一样 fail-closed，但**判定独立**：格式化与验证是两件事，
+ * 一个没开不该让另一个失效。
+ *
+ * 优先级：`settings.verifyCommand`（用户显式命令）> 内置 checker 表。
+ * 自定义命令适用于任何被编辑的文件，因为用户比我们更清楚这个项目怎么验。
+ *
+ * @param {object} input
+ * @param {string} input.toolName
+ * @param {object} input.args
+ * @param {boolean} [input.isError]
+ * @param {(name: string) => boolean} [input.exists]
+ * @param {string} [input.command] 用户配置的验证命令
+ * @returns {{verify: boolean, reason: string, checker?: object, filePath?: string}}
+ */
+function planVerify(input) {
+  const { toolName, args, isError, exists, command } = input ?? {};
+
+  // 失败的编辑可能只写了一半，验证它没有意义（只会报一堆假错）。
+  if (isError) return { verify: false, reason: "tool call failed" };
+
+  if (toolName !== "Edit" && toolName !== "Write") {
+    return { verify: false, reason: `tool ${String(toolName)} does not write files` };
+  }
+
+  const filePath =
+    typeof args?.path === "string" && args.path
+      ? args.path
+      : typeof args?.file_path === "string"
+        ? args.file_path
+        : "";
+  if (!filePath) return { verify: false, reason: "no path in arguments" };
+
+  if (isSkippedPath(filePath)) {
+    return { verify: false, reason: "path is in a generated or dependency directory", filePath };
+  }
+
+  // 用户显式命令优先，且不要求扩展名匹配 —— 那是用户的项目知识。
+  if (typeof command === "string" && command.trim()) {
+    return {
+      verify: true,
+      reason: "custom command",
+      checker: customChecker(command),
+      filePath,
+    };
+  }
+
+  const checker = checkerFor(filePath);
+  if (!checker) {
+    return { verify: false, reason: "no checker for this extension", filePath };
+  }
+
+  const needs = checker.requiresProjectDependency ?? null;
+  if (needs) {
+    if (typeof exists !== "function") {
+      return { verify: false, reason: `needs ${needs} in the project but existence could not be checked`, filePath, checker };
+    }
+    let present = false;
+    try {
+      present = exists(needs) === true;
+    } catch {
+      present = false;
+    }
+    if (!present) {
+      return { verify: false, reason: `project does not declare ${needs}`, filePath, checker };
+    }
+  }
+
+  return { verify: true, reason: "ok", checker, filePath };
+}
+
+/**
+ * 把验证结果并入工具结果。
+ *
+ * **这是本增强的全部意义**：fork 的 L26 记录了一条真实的数据丢失 ——
+ * 验证失败被主动丢掉，模型收到的 diff 里没有任何痕迹，于是它以为改动完成了。
+ * 所以失败必须**显眼**：单独一段、带 checker 名与退出码、带被截断的诊断输出。
+ *
+ * 成功也给一行：模型需要知道「验证跑过了」，否则它没法区分
+ * 「没验证」和「验证通过」。
+ *
+ * @param {object} input
+ * @param {string} input.filePath
+ * @param {string} input.checkerId
+ * @param {boolean} [input.ok]
+ * @param {number} [input.exitCode]
+ * @param {string} [input.output]
+ * @param {boolean} [input.timedOut]
+ * @param {string} [input.skippedReason]
+ * @returns {string}
+ */
+function verifyNotice(input) {
+  const { filePath, checkerId, ok, exitCode, output, timedOut, skippedReason } = input ?? {};
+  const lines = ["", "---"];
+
+  if (skippedReason) {
+    lines.push(`[format-on-edit] verification skipped for ${filePath}: ${skippedReason}`);
+    return lines.join("\n");
+  }
+
+  if (ok) {
+    lines.push(`[format-on-edit] ${checkerId} passed for ${filePath}.`);
+    return lines.join("\n");
+  }
+
+  const why = timedOut ? " (timed out)" : typeof exitCode === "number" ? ` (exit ${exitCode})` : "";
+  lines.push(`[format-on-edit] ${checkerId} FAILED for ${filePath}${why}.`);
+  lines.push("The change is not complete until these are fixed:");
+  const body = String(output ?? "").trim();
+  if (body) {
+    lines.push("");
+    lines.push(body.length > MAX_VERIFY_OUTPUT ? `${body.slice(0, MAX_VERIFY_OUTPUT)}\n... (output truncated)` : body);
+  }
+  return lines.join("\n");
+}
+
 export {
   FORMATTERS,
   FORMAT_TIMEOUT_MS,
@@ -249,4 +448,10 @@ export {
   planFormat,
   supportedExtensions,
   tagOf,
+  CHECKERS,
+  MAX_VERIFY_OUTPUT,
+  VERIFY_TIMEOUT_MS,
+  checkerFor,
+  planVerify,
+  verifyNotice,
 };

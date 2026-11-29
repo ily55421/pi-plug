@@ -1,6 +1,10 @@
 # Format on Edit —— 编辑后格式化
 
-> `local.format-on-edit` v0.2.0 · 只申请一项权限：`agent.extension`
+> `local.format-on-edit` v0.4.0 · 只申请一项权限：`agent.extension`
+
+升级记录、配置迁移与安装步骤见 [升级文档](docs/UPGRADE.md)。
+
+v0.4.0 优化事件过滤、设置与依赖清单读取，修复 Biome 选择、项目边界、验证命令参数及失败后的 tag 更新；内置 JS 工具改用项目本地入口，TypeScript 验证定位最近的 `tsconfig.json`。
 
 PI-Desktop 有完整的编辑工具，但**没有自动格式化**。这个插件补上它——同时处理掉它在 PI-Desktop 上独有的那个坑。
 
@@ -37,8 +41,24 @@ Use `C3D4` as the tag in your next Edit for this path, re-read the file if you n
 
 | 类型 | 名称 | 说明 |
 |---|---|---|
-| 事件 | `tool_result` | `Edit` / `Write` 成功后格式化，并把新 tag 并入工具结果 |
-| 工具 | `format_on_edit_status` | 只读：是否启用、考虑/格式化/跳过/失败各多少次、最近一次的决策与原因 |
+| 事件 | `tool_result` | `Edit` / `Write` 成功后格式化（可选）并验证（可选），结果并入工具结果 |
+| 工具 | `format_on_edit_status` | 只读：格式化与验证各自的开关、计数与最近一次决策 |
+| 设置 | `formatOnEdit` / `verifyOnEdit` / `verifyCommand` | 两个开关各自独立，验证命令可自定义 |
+
+### v0.3.0：验证失败必须让模型看见
+
+来源是 opencode fork 的 L26，它记了一条真实的数据丢失：**验证失败被静默丢掉**，
+模型收到的 diff 里没有任何痕迹，于是它以为改动完成了。
+
+- 开启 `verifyOnEdit` 后，`Edit` / `Write` 成功会跑项目 checker（TypeScript 用
+  `tsc --noEmit`，或你填的 `verifyCommand`），**失败结果直接写进工具结果**：
+  带 checker 名、退出码与被截断的诊断原文。
+- 成功也留一行 `passed`：模型需要能区分「没验证」和「验证通过」。
+- 跑不通（命令不存在、超时）同样记成失败并写进结果 —— 不静默变成「通过」。
+- 内置 checker 只收「项目声明了依赖才跑」的，与 formatter 表同一纪律。
+- `verifyCommand` 按空白拆成命令 + 参数，支持单/双引号。默认不追加文件参数，
+  因此 `npm run check` 保持项目级语义；文件级命令使用 `{file}` 占位符，例如
+  `checker --file "{file}"`。插件不加 shell，管道与 `&&` 会被拒绝，请改用项目脚本。
 
 ---
 
@@ -63,11 +83,16 @@ Use `C3D4` as the tag in your next Edit for this path, re-read the file if you n
 | formatter | 扩展名 | 前置要求 |
 |---|---|---|
 | prettier | js/jsx/ts/tsx/json/css/md/yaml/html… | 项目有 `prettier` 依赖 |
-| biome | js/ts/json/css/md | 项目有 `biome.json` |
+| biome | js/ts/json/css/md | 项目有 `biome.json` 或 `biome.jsonc` |
 | ruff | py/pyi | 项目有 `ruff` 依赖 |
 | gofmt | go | 无 |
 | rustfmt | rs | 无 |
 | shfmt | sh/bash | 无 |
+
+重叠扩展名按表顺序检查项目条件：未声明 Prettier 时可选择已配置的 Biome，
+执行失败后不自动切换 formatter。路径按会话 cwd 解析后再过滤，依赖扫描不会越过 cwd。
+非写文件事件直接返回；每次编辑只读取一次设置，依赖闸门先于文件读取与哈希，
+大文件先检查大小再读取，避免无效 I/O 和 Buffer 分配。
 
 **刻意排除** clang-format、ocamlformat、pint、rubocop、ktlint：它们必须靠项目配置文件才能正确工作，没有配置就跑可能改变用户的代码风格。
 
@@ -77,26 +102,30 @@ Use `C3D4` as the tag in your next Edit for this path, re-read the file if you n
 
 1. **设置的读取通道**。agent extension 的 ctx 不暴露插件设置（`runner.ts:713` 的 `createContext` 没有 settings 字段），所以本插件读宿主落盘的 `<PI_DESKTOP_DATA_DIR|~/.pi-desktop>/plugins/data/local.format-on-edit/settings.json`（与宿主 `setPluginSettings` 的写入路径一致）。默认关闭；在插件设置页打开后立即生效。
 2. **`Write` 之后也会格式化**。整文件写入同样改变内容，tag 同样会变，所以一并处理。
-3. **Windows 上 JS 系 formatter 受宿主 exec 限制**。宿主 `exec` 用无 shell 的 `spawn`（`runner.ts:641`），Windows 上 npm 安装的 `prettier`/`biome` 是 `.cmd` shim，`CreateProcess` 只自动补 `.exe` —— 这类命令会 ENOENT。`.exe` 类工具（`gofmt`/`rustfmt`/`ruff`/`shfmt`）不受影响。失败会在结果里注明原因而不是静默跳过。
+3. **本地 JS 工具入口**。Prettier、Biome、tsc 通过项目 `node_modules` 内包的 `bin` 入口交给当前 Node 执行，绕过 Windows `.cmd` shim；缺少安装时显式失败，不回退到全局版本。自定义命令仍无 shell，Windows 下应使用可直接执行的程序或 `node "脚本路径"`，不能依赖 `.cmd` 自动启动。
 4. **不格式化「用户自己改的文件」**。宿主没有 `file.edited` 事件广播给插件（这是向宿主提的需求 #6），所以只能覆盖 agent 自己的编辑。
 5. **超时交给宿主**。`pi.exec(..., { timeout: 8000 })`（`runner.ts:654` 到点 SIGTERM），保证 formatter 不会在后台继续写盘、让我们算出与磁盘最终内容不符的 tag。
+6. **TypeScript 项目选择**。内置 tsc 使用最近的 `tsconfig.json`，显式传 `--project` 并设置对应 cwd；缺少配置时报告跳过。自定义验证命令仍以会话 cwd 执行。
+7. **失败后的 tag**。formatter 失败也会重新读取文件；发生部分写入时返回当前 tag 并要求重读行号。tag 替换仅作用于目标文件头，其他文件头和正文不会被修改。
 
 ---
 
 ## 测试
 
 ```powershell
-node --test tests/core.test.mjs tests/extension.test.mjs
+node --test tests/*.test.mjs
 ```
 
 - `tests/core.test.mjs`（35 项）：tag 算法（含 18 个与 Rust 交叉验证的向量）、formatter 选择、跳过路径、**每一条闸门的 fail-closed 行为**、提示文案。
-- `tests/extension.test.mjs`（19 项）：用**真实临时文件 + 真实子进程**跑通完整链路——默认关闭不动、开启后格式化并把新 tag 回传、内容未变时报当前 tag、行数变化、formatter 失败退回、`exec` 抛错、相对路径解析、状态工具。
+- `tests/extension.test.mjs`：真实临时文件与子进程覆盖事件接线、tag 更新、失败处理和状态工具。
+- `tests/verify.test.mjs`：验证失败可见性、格式化/验证独立开关，以及项目级命令与 `{file}` 参数语义。
+- `tests/optimization.test.mjs`：候选选择、路径边界、本地工具启动、tsconfig 选择、部分写入和 I/O 计数。
 
 ### tag 算法与 Rust 侧的一致性是实测的
 
 `tag.rs` 的哈希只用到 `sha2`，没法在无 crate 环境直接编译整个文件。所以做了**交叉验证**：用 std-only Rust 复刻 `hash_input`（`split('\n')` + 逐行 `trim_end_matches([' ', '\t', '\r'])` + LF join），把结果 hex 交给 JS 端算 SHA-256，与 JS 实现逐值比对：
 
-```
+```text
 PASS "hello\n"                rust=BE03 js=BE03
 PASS "hello"                  rust=9824 js=9824
 PASS ""                       rust=B855 js=B855

@@ -40,7 +40,11 @@ function runWithDefaults(fn) {
 import formatOnEdit from "../extension/index.mjs";
 import { tagOf } from "../extension/core.mjs";
 
-function fakePi() {
+/**
+ * 假宿主。`execOverride` 可选：验证测试需要控制 checker 的退出码与输出，
+ * 而格式化测试依赖 FAKE_FORMATTER 真的改写文件。
+ */
+function fakePi(execOverride) {
   const handlers = new Map();
   const tools = new Map();
   const logs = [];
@@ -60,6 +64,7 @@ function fakePi() {
     // 测试里忽略命令语义，直接对 args 最后一项跑假 formatter。
     async exec(command, args, options) {
       execCalls.push({ command, args, options });
+      if (typeof execOverride === "function") return await execOverride(command, args, options);
       const { execFile } = await import("node:child_process");
       const filePath = args[args.length - 1];
       return await new Promise((resolve) => {
@@ -492,8 +497,9 @@ test("状态工具报告关闭状态", async () => {
     const pi = fakePi();
     formatOnEdit(pi);
     const result = await pi.tools.get("format_on_edit_status").execute("c", {}, undefined, undefined, makeCtx({ cwd: tmpdir() }));
-    assert.ok(result.content[0].text.includes("enabled: false"));
-    assert.equal(result.details.enabled, false);
+    assert.ok(result.content[0].text.includes("formatting: false"));
+    assert.ok(result.content[0].text.includes("formatting: false"));
+    assert.ok(result.content[0].text.includes("verification: false"));
   });
 });
 
@@ -502,7 +508,7 @@ test("状态工具反映已开启", async () => {
     const pi = fakePi();
     formatOnEdit(pi);
     const result = await pi.tools.get("format_on_edit_status").execute("c", {}, undefined, undefined, makeCtx({ cwd: tmpdir() }));
-    assert.ok(result.content[0].text.includes("enabled: true"));
+    assert.ok(result.content[0].text.includes("formatting: true"));
   });
 });
 

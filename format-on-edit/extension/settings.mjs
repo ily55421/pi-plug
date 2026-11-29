@@ -19,7 +19,11 @@ import { join } from "node:path";
 const PLUGIN_ID = "local.format-on-edit";
 
 const DEFAULTS = {
-  "formatOnEdit": false
+  "formatOnEdit": false,
+  // 验证同样默认关闭：跑项目级 checker 可能很慢，不该在用户不知情时发生。
+  "verifyOnEdit": false,
+  /// 空 = 用内置 checker 表（按扩展名）。填了就用这条命令，适用于任何被编辑文件。
+  "verifyCommand": ""
 };
 
 /** 宿主对 id 的目录名清洗规则：非 [a-zA-Z0-9._-] 一律换成下划线。 */
