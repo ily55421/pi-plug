@@ -7,17 +7,17 @@ import { limitError } from "../extension/system.mjs";
 const { createSystemEngine, countOf } = backend;
 function fixture(patch = {}) {
   let settings = { ...config.DEFAULTS, enabled: true, threshold: 2, ...patch };
-  let telemetry = {}; let control = {}; let clock = 1000;
+  let telemetry = {}; let control = {}; let context = null; let clock = 1000;
   const calls = []; const queued = []; const hud = []; const reports = [];
-  const behavior = { busy: false, fail: null, accepted: true, beforeStore: null, gate: null };
+  const behavior = { busy: false, fail: null, accepted: true, beforeStore: null, gate: null, capabilities: true };
   const model = { provider: "source", id: "exact", api: "openai-responses" };
   const ctx = { model, sessionManager: { getSessionId: () => "s", getBranch: () => [], getLeafId: () => null }, modelRegistry: { find() {} },
-    compact: (...args) => { queued.push(args); }, ui: { setStatus: (...args) => hud.push(args) }, isIdle: () => false, hasPendingMessages: () => false };
+    compact: (...args) => { queued.push(args); }, getContextUsage: () => context, ui: { setStatus: (...args) => hud.push(args) }, isIdle: () => false, hasPendingMessages: () => false };
   const handlers = registerGuard({ on() {} }, { readSettings: () => settings, readState: () => telemetry, readControl: () => control,
     publish: async value => { telemetry = value; reports.push(value); }, now: () => ++clock });
   const engine = createSystemEngine({ getSettings: async () => settings, readTelemetry: async () => telemetry, readControl: async () => control,
     writeControl: async (_id, value) => { control = value; behavior.beforeStore?.(value); },
-    getCapabilities: async () => ({ available: true }), delay: async () => {}, now: () => ++clock,
+    getCapabilities: async () => ({ available: behavior.capabilities }), delay: async () => {}, now: () => ++clock,
     invoke: async (operation, args) => {
       calls.push({ operation, args });
       if (operation === "agent/getStatus") return { status: { isRunning: behavior.busy } };
@@ -29,7 +29,7 @@ function fixture(patch = {}) {
   });
   return { handlers, engine, ctx, calls, queued, hud, reports, behavior,
     settings: () => settings, change: patch => { settings = { ...settings, ...patch }; },
-    telemetry: () => telemetry, setTelemetry: value => { telemetry = value; }, control: () => control,
+    telemetry: () => telemetry, setTelemetry: value => { telemetry = value; }, setContextUsage: value => { context = value; }, control: () => control, advance: ms => { clock += ms; },
     turn: async index => handlers.turn_start({ turnIndex: index, timestamp: index }, ctx),
     ended: (id, reason = "completed") => engine.onTurnEnded({ sessionId: "s", turnId: id, reason }),
   };
@@ -42,16 +42,23 @@ test("普通桌面系统模式可运行，不再显示宿主不支持", async ()
   assert.equal(f.hud.some(args => args[1]?.includes("宿主不支持")), false);
   assert.equal((await f.engine.snapshot("s")).systemAvailable, true);
 });
-test("工具循环按模型轮次记录，达到阈值同步置 pending，不重复排队", async () => {
-  const f = fixture(); await f.turn(1); assert.equal(f.queued.length, 0);
-  const pending = f.handlers.turn_start({ turnIndex: 2 }, f.ctx);
-  assert.equal(f.queued.length, 1, "不能等文件写入后才设置原生 pending"); await pending;
-  await f.turn(2); await f.handlers.turn_end({ turnIndex: 2 }, f.ctx);
-  assert.equal(f.telemetry().requestSerial, 2); assert.equal(f.queued.length, 1);
-  assert.equal(await f.handlers.session_before_compact({ reason: "manual" }, f.ctx), undefined);
+test("普通桌面达到阈值先请求模型边界压缩，空闲后官方 probe 可补执行", async () => {
+  const f = fixture(); await f.turn(1); await f.turn(2);
+  assert.equal(f.queued.length, 1);
+  assert.equal(f.telemetry().requestSerial, 2);
+  const result = await f.engine.probe("s");
+  assert.equal(result.ok, true); assert.equal(compacts(f).length, 1);
   await f.handlers.session_compact({}, f.ctx);
   assert.equal(f.telemetry().count, 0); assert.equal(f.telemetry().countExact, true);
   await f.turn(3); assert.equal(f.telemetry().count, 1);
+});
+test("宿主上下文占用率达到阈值时，主动巡检触发官方压缩", async () => {
+  const f = fixture({ threshold: 98, contextThreshold: 80 });
+  f.setContextUsage({ tokens: 800, contextWindow: 1000, percent: 80 });
+  await f.turn(1); await f.handlers.turn_end({ turnIndex: 1 }, f.ctx);
+  assert.equal(f.telemetry().contextUsage.percent, 80);
+  const result = await f.engine.probe("s");
+  assert.equal(result.ok, true); assert.equal(compacts(f).length, 1);
 });
 test("单轮任务无下一模型轮次时，由官方 agent/compact 补执行并重建基线", async () => {
   const f = fixture(); await f.turn(1); await f.turn(2);
@@ -84,10 +91,10 @@ test("上限恢复开关关闭或用户取消时不自动压缩", async () => {
   }
   const f = fixture(); await f.turn(1); await f.turn(2); await f.ended("cancel", "aborted"); assert.equal(compacts(f).length, 0);
 });
-test("自动排队后关闭规则或切模式，压缩前取消自身请求而非回落主模型", async () => {
+test("主动巡检发现配置已关闭或切换模式时不调用压缩", async () => {
   for (const patch of [{ enabled: false }, { compressionMode: "dedicated" }]) {
     const f = fixture(); await f.turn(1); await f.turn(2); f.change(patch);
-    assert.deepEqual(await f.handlers.session_before_compact({}, f.ctx), { cancel: true });
+    assert.equal(await f.engine.probe("s"), undefined);
     await f.ended("off"); assert.equal(compacts(f).length, 0);
   }
 });
@@ -138,4 +145,112 @@ test("从磁盘恢复观察序号时不宣称覆盖了离线期间的请求", as
     publish: async value => reports.push(value) });
   await handlers.session_start({}, { model: {}, sessionManager: { getSessionId: () => "reload" }, ui: {} });
   assert.equal(reports.at(-1).count, 10); assert.equal(reports.at(-1).countExact, false);
+});
+
+test("长工具循环保持 busy 时已请求压缩，不等待整轮 agent_settled", async () => {
+  const f = fixture(); f.behavior.busy = true;
+  await f.handlers.agent_start({}, f.ctx); await f.turn(0); await f.turn(1);
+  assert.equal(f.queued.length, 1); assert.equal(f.telemetry().queued, true);
+  assert.equal((await f.engine.snapshot("s")).phase, "queued");
+  assert.equal((await f.engine.probe("s")).code, "AGENT_BUSY");
+  assert.equal(compacts(f).length, 0);
+  await f.handlers.session_compact({}, f.ctx);
+  assert.equal(f.telemetry().count, 0); assert.equal(f.telemetry().queued, false);
+  f.behavior.busy = false; await f.ended("finished");
+  assert.equal(compacts(f).length, 0);
+});
+test("每个用户任务的 turnIndex 重新从0开始仍累计，任务内重复事件去重", async () => {
+  const f = fixture({ threshold: 98 });
+  for (let i = 0; i < 3; i++) {
+    await f.handlers.agent_start({}, f.ctx); await f.turn(0); await f.turn(0);
+    await f.handlers.agent_settled({}, f.ctx);
+  }
+  assert.equal(f.telemetry().count, 3);
+});
+test("大型工具结果达到上下文阈值即排队，且排队请求不重复", async () => {
+  const f = fixture({ threshold: 98 });
+  await f.turn(0); f.setContextUsage({ tokens: 850, contextWindow: 1000 });
+  await f.handlers.tool_result({}, f.ctx); await f.handlers.turn_end({}, f.ctx);
+  await f.handlers.message_end({ message: { role: "toolResult" } }, f.ctx);
+  assert.equal(f.queued.length, 1); assert.equal(f.telemetry().contextUsage.percent, 85);
+});
+test("压缩确认后不把旧高占用再次发布；下一模型请求采样新值", async () => {
+  const f = fixture({ threshold: 98 });
+  f.setContextUsage({ tokens: 900, contextWindow: 1000 }); await f.turn(0);
+  await f.handlers.session_compact({}, f.ctx); await f.handlers.agent_end({}, f.ctx);
+  await f.handlers.agent_settled({}, f.ctx);
+  assert.equal(f.telemetry().contextUsage, null); assert.equal(f.queued.length, 1);
+  assert.equal(await f.engine.probe("s"), undefined);
+  f.setContextUsage({ tokens: 200, contextWindow: 1000 }); await f.turn(1);
+  assert.equal(f.telemetry().contextUsage.percent, 20); assert.equal(f.queued.length, 1);
+});
+test("状态文件重新发布不应让压缩前的占用读数变新", async () => {
+  const f = fixture({ threshold: 98 });
+  f.setTelemetry({ schemaVersion: 2, sessionId: "s", requestSerial: 0, checkpointSerial: 0,
+    contextUsage: { percent: 90 }, contextObservedAt: 10, updatedAt: 100, lastCompactAt: 50 });
+  assert.equal(await f.engine.probe("s"), undefined); assert.equal(compacts(f).length, 0);
+});
+test("旧扩展仍在写 unsupported 时明确提示重启，不宣称监测已生效", async () => {
+  const f = fixture();
+  f.setTelemetry({ schemaVersion: 2, sessionId: "s", capability: "unsupported", phase: "unsupported" });
+  const result = await f.engine.snapshot("s");
+  assert.equal(result.phase, "reloadRequired"); assert.equal(result.extensionCurrent, false);
+  assert.match(result.message, /重启/); assert.equal(result.systemAvailable, true);
+});
+test("扩展压缩失败冷却后有限重试，连续失败三次后停止", async () => {
+  const f = fixture(); await f.turn(0); await f.turn(1);
+  for (let failure = 1; failure <= 3; failure++) {
+    await f.handlers.session_compact_failed({}, f.ctx);
+    await f.handlers.turn_end({}, f.ctx); assert.equal(f.queued.length, failure);
+    f.advance(60000); await f.handlers.turn_end({}, f.ctx);
+    assert.equal(f.queued.length, failure < 3 ? failure + 1 : 3);
+  }
+  assert.equal(f.telemetry().count, 2);
+});
+test("明确网络错误的系统兜底压缩冷却后恢复，结果未知不自动重试", async () => {
+  const f = fixture(); await f.turn(0); await f.turn(1);
+  f.behavior.fail = Object.assign(new Error("network unavailable"), { code: "ECONNRESET" });
+  assert.equal((await f.engine.probe("s")).code, "TRANSIENT_FAILURE");
+  assert.equal((await f.engine.probe("s")).code, "COOLDOWN");
+  f.advance(20000); f.behavior.fail = null;
+  assert.equal((await f.engine.probe("s")).ok, true);
+  const unknown = fixture(); await unknown.turn(0); await unknown.turn(1);
+  unknown.behavior.fail = Object.assign(new Error("timeout"), { code: "TIMEOUT" });
+  assert.equal((await unknown.engine.probe("s")).code, "RESULT_UNKNOWN");
+  unknown.advance(3600000); assert.equal((await unknown.engine.probe("s")).code, "COOLDOWN");
+  assert.equal(compacts(unknown).length, 1);
+});
+test("上下文超长错误与轮次上限都可识别，普通500错误不误判", () => {
+  for (const errorMessage of ["context_length_exceeded", "context_window_exceeded", "maximum context length is 1000", "prompt is too long"]) {
+    assert.equal(limitError({ stopReason: "error", errorMessage }), true);
+  }
+  assert.equal(limitError({ stopReason: "error", errorMessage: "HTTP 500" }), false);
+});
+
+test("desktop.control 不可用时保留扩展边界监测，不误判整插件不支持", async () => {
+  const f = fixture(); f.behavior.capabilities = false;
+  await f.turn(0); await f.turn(1);
+  const status = await f.engine.snapshot("s");
+  assert.equal(status.systemAvailable, false); assert.equal(status.capability, "boundary");
+  assert.equal(status.phase, "queued"); assert.equal(f.queued.length, 1);
+});
+test("Native SDK 即使没有专用摘要 complete 方法，忙碌时也不启动 compact", async () => {
+  const f = fixture(); f.ctx.sessionManager.getSessionFile = () => "native-session.jsonl";
+  await f.turn(0); await f.turn(1); assert.equal(f.queued.length, 0);
+  f.ctx.isIdle = () => true; f.ctx.hasPendingMessages = () => true;
+  await f.handlers.agent_settled({}, f.ctx); assert.equal(f.queued.length, 0);
+  f.ctx.hasPendingMessages = () => false;
+  await f.handlers.agent_settled({}, f.ctx); assert.equal(f.queued.length, 1);
+});
+
+test("宿主不等待 turn_end 时，必须在异步状态落盘前同步提交 compact", async () => {
+  let release; let requested = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  const settings = { ...config.DEFAULTS, enabled: true, threshold: 2 };
+  const handlers = registerGuard({ on() {} }, { readSettings: () => settings,
+    readState: () => ({ schemaVersion: 2, sessionId: "sync", requestSerial: 2, checkpointSerial: 0 }), publish: () => gate });
+  const ctx = { model: {}, sessionManager: { getSessionId: () => "sync", getBranch: () => [], getLeafId: () => null },
+    compact: () => { requested++; }, getContextUsage: () => null, isIdle: () => false };
+  const reporting = handlers.turn_end({}, ctx);
+  assert.equal(requested, 1); release(); await reporting;
 });

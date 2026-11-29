@@ -4,8 +4,18 @@ const { join } = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
 const { normalize, validate } = require("./config.cjs");
 const { createSystemEngine } = require("./system-engine.cjs");
+const { bindModel, createBindingResolver } = require("./provider-binding.cjs");
 let writes = Promise.resolve();
 let engine = null;
+let pollTimer = null;
+let loaded = false;
+let pollFlight = null;
+let bindings = null;
+function identities() {
+  if (!bindings) bindings = createBindingResolver({ getSettings: () => pi.plugin.getSettings(),
+    invoke: (operation, args) => pi.desktop.invoke({ operation, args }), writeBindings: value => writeJson("bindings.json", value) });
+  return bindings;
+}
 const statusName = id => `status-${createHash("sha256").update(id).digest("hex").slice(0, 24)}.json`;
 const controlName = id => statusName(id).replace("status-", "system-");
 async function readJson(name) {
@@ -31,15 +41,24 @@ async function writeJson(name, value) {
 async function capabilities() {
   if (typeof pi.desktop?.listOperations !== "function" || typeof pi.desktop?.invoke !== "function") return { available: false, message: "需要宿主提供 desktop.control 和 agent/compact 接口；仍可使用系统 /compact。" };
   try {
-    const operations = await pi.desktop.listOperations();
-    const ids = new Set(operations.map(row => row.id));
-    return ids.has("agent/compact") && ids.has("agent/getStatus") ? { available: true } : { available: false, message: "当前宿主没有开放系统压缩操作，请使用 /compact 或升级宿主。" };
-  } catch { return { available: false, message: "请在插件页授予新增的 desktop.control 权限并重新加载插件；系统自身的 /compact 不受影响。" }; }
+    const result = await pi.desktop.listOperations();
+    const operations = Array.isArray(result) ? result : result?.operations;
+    const ids = new Set((Array.isArray(operations) ? operations : []).map(row => typeof row === "string" ? row : row.id));
+    return ids.has("agent/compact") && ids.has("agent/getStatus") ? { available: true } : { available: false, message: "当前宿主未开放空闲会话的系统压缩操作；运行中提前压缩由 Agent 扩展负责。" };
+  } catch (error) {
+    const permission = /PERMISSION|CONFIRMATION/i.test(String(error?.code || error?.errorCode || ""));
+    return { available: false, message: permission ? "请在插件页授予 desktop.control 权限并重新加载插件。" : "系统压缩接口探测失败；请检查宿主连接后刷新，不应直接判定为宿主不支持。" };
+  }
 }
 function system() {
   if (!engine) engine = createSystemEngine({
     getSettings: () => pi.plugin.getSettings(),
-    readTelemetry: async id => { const value = await readJson(statusName(id)); return value.sessionId === id ? value : {}; },
+    readTelemetry: async id => {
+      const value = await readJson(statusName(id));
+      if (value.sessionId !== id) return {};
+      const resolver = identities(); await resolver.refresh();
+      return { ...value, model: bindModel(value.model, id, resolver.get(id), Date.now(), value.identityAfter || 0) };
+    },
     readControl: id => readJson(controlName(id)),
     writeControl: (id, value) => writeJson(controlName(id), value),
     getCapabilities: capabilities,
@@ -54,6 +73,17 @@ async function models() {
 async function activeId() {
   const active = typeof pi.session?.getActive === "function" ? await pi.session.getActive() : null;
   return typeof active?.sessionId === "string" ? active.sessionId : typeof active?.id === "string" ? active.id : null;
+}
+async function pollActive() {
+  if (!loaded || pollFlight) return pollFlight;
+  const current = system();
+  pollFlight = (async () => {
+    try {
+      const id = await activeId();
+      if (id && loaded) await current.probe(id);
+    } catch { /* 下一次巡检或手动操作可恢复。 */ }
+  })();
+  try { await pollFlight; } finally { pollFlight = null; }
 }
 async function runtimeStatus() {
   const id = await activeId();
@@ -95,6 +125,7 @@ async function onPanelInvoke(channel, payload) {
           for (const [provider, model] of selected) if (!catalog.some(row => row.providerId === provider && row.modelId === model)) throw new Error(`模型不可用：${provider} / ${model}。请先在宿主中配置该模型。`);
         }
         await pi.plugin.setSettings(settings);
+        void pollActive();
         return { ok: true, settings: normalize(await pi.plugin.getSettings()) };
       });
       writes = operation.catch(() => undefined);
@@ -103,19 +134,39 @@ async function onPanelInvoke(channel, payload) {
     throw new Error("不支持的插件接口。");
   } catch (error) { return { ok: false, code: error.code || "GUARD_ERROR", message: error instanceof Error ? error.message : "插件操作失败。" }; }
 }
-function turnEnded(event) { void system().onTurnEnded(event).catch(() => {}); }
+function turnEnded(event) { if (loaded) void system().onTurnEnded(event).catch(() => {}); }
+async function openManagement() {
+  try {
+    const id = await activeId();
+    if (typeof pi.ui?.revealView !== "function") {
+      await pi.ui.showToast("请在右侧菜单打开“续航压缩”管理；若没有入口，请授权 ui.view 并重新加载插件。", "warn");
+      return;
+    }
+    await pi.ui.revealView(id ? { viewId: "contextGuard", sessionId: id } : { viewId: "contextGuard" });
+  } catch {
+    await pi.ui.showToast("无法打开右侧续航管理，请确认 ui.view 已授权并重新加载插件。", "warn");
+  }
+}
 async function onLoad() {
-  await pi.commands.register({ id: "context-guard.open", title: "续航压缩：配置与状态", keywords: ["压缩", "续航", "compact", "100"], run: () => pi.ui.openPanel({ title: "续航压缩" }) });
+  loaded = true;
+  await pi.commands.register({ id: "context-guard.open", title: "续航压缩：右侧管理", keywords: ["压缩", "续航", "右侧", "管理", "compact", "100"], run: openManagement });
   await pi.commands.register({ id: "context-guard.compact", title: "续航压缩：立即系统压缩", keywords: ["压缩", "compact", "100"], run: async () => {
     const result = await compactActive();
     await pi.ui.showToast(result.ok ? "系统压缩完成，现在可以继续。" : result.message, result.ok ? "info" : "warn");
   } });
   pi.events?.on?.("session:turnEnded", turnEnded);
+  pollTimer = setInterval(() => { void pollActive(); }, 4000);
+  pollTimer.unref?.();
+  void pollActive();
 }
 async function onUnload() {
+  loaded = false;
   pi.events?.off?.("session:turnEnded", turnEnded);
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
   engine?.dispose(); engine = null;
+  bindings?.dispose(); bindings = null;
   await pi.commands.unregister("context-guard.open");
   await pi.commands.unregister("context-guard.compact");
 }
-module.exports = { onLoad, onUnload, onPanelInvoke, statusName, controlName, turnEnded };
+module.exports = { onLoad, onUnload, onPanelInvoke, statusName, controlName, turnEnded, pollActive };

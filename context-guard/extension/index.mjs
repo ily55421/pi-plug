@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import config from "../config.cjs";
 import { PLUGIN_ID, registerGuard } from "./core.mjs";
+import bindings from "../provider-binding.cjs";
 
 // 仅访问本插件私有目录；不读会话文件、工作区、凭据或宿主设置。
 const directory = join(process.env.PI_DESKTOP_DATA_DIR || join(homedir(), ".pi-desktop"), "plugins", "data", PLUGIN_ID);
@@ -22,6 +23,14 @@ function readPrivate(prefix, id) {
     return raw.length <= 32768 ? JSON.parse(raw) : {};
   } catch { return {}; }
 }
+function readBinding(id) {
+  try {
+    const raw = readFileSync(join(directory, "bindings.json"), "utf8");
+    if (raw.length > 32768) return null;
+    const value = JSON.parse(raw);
+    return value?.schemaVersion === 1 ? value.records?.[bindings.bindingKey(id)] || null : null;
+  } catch { return null; }
+}
 let publications = Promise.resolve();
 function publish(status) {
   const operation = publications.catch(() => {}).then(async () => {
@@ -36,5 +45,5 @@ function publish(status) {
   return operation;
 }
 export default function contextGuard(pi) {
-  return registerGuard(pi, { readSettings, publish, readState: id => readPrivate("status", id), readControl: id => readPrivate("system", id) });
+  return registerGuard(pi, { readSettings, publish, readState: id => readPrivate("status", id), readControl: id => readPrivate("system", id), readBinding });
 }

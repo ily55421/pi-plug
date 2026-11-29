@@ -33,3 +33,8 @@ test("系统模式无需摘要模型，可对所有主模型启用", () => {
   assert.throws(() => validate({ ...DEFAULTS, compressionMode: "unknown" }));
   assert.throws(() => validate({ ...DEFAULTS, rescueOnLimit: "true" }));
 });
+test("上下文占用率阈值校验 50–98 且默认 80", () => {
+  assert.equal(configured.contextThreshold, 80);
+  for (const value of [49, 99, 80.5, "80", NaN]) assert.throws(() => validate({ ...configured, contextThreshold: value }));
+  for (const value of [50, 80, 98]) assert.equal(validate({ ...configured, contextThreshold: value }).contextThreshold, value);
+});

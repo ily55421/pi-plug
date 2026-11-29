@@ -17,22 +17,24 @@
   let saveStateKey = "localOnly";
   let noticeState = { text: "", error: false, key: false };
   const en = {
-    brand: "Context Guard", title: "Keep the conversation going.", intro: "Use the built-in /compact to make room in long conversations, then continue your work.",
+    brand: "Context Guard", title: "Keep the conversation going.", intro: "Manage automatic compaction rules, inspect the current session, and compact manually from the right work panel.",
     disabled: "Disabled", enabled: "Enabled", rules: "Continuation rules", precision: "Off by default. System mode can cover all main models. A selected model must match the provider, full model ID and API protocol exactly.",
     mode: "Compression mode", systemMode: "Built-in system compaction", dedicatedMode: "Dedicated summary model (advanced)",
     mainModel: "Main model", allModels: "All main models (system mode)", choose: "Select a configured model", allModelsHint: "Use system compaction with any current main model.", protocol: "Main model API protocol",
     protocolHint: "Required only for a selected main model. Enter its runtime API identifier; a mismatch skips the rule.", compressionModel: "Compression model",
     compressionHint: "Advanced mode requires the full native SDK and a main model, API protocol and summary model. Use system mode in regular PI-Desktop. Summaries incur normal model usage.",
-    threshold: "Compress at request", thresholdHint: "Leave headroom. The default attempts compaction at request 90.", rounds: "requests",
+    threshold: "Compress at request", thresholdHint: "The default is request 90, before the next model call. Leave headroom before the 100-request limit.", rounds: "requests", contextThreshold: "Context usage trigger", contextUsage: "Context usage", contextHint: "Uses the host's live context token/window estimate; this is the primary fallback when round counting is incomplete.",
     countHint: "Counts are recorded by this plugin and may be incomplete for old sessions or after reloads. Internal HTTP retries are excluded. Manual system compaction can rebuild a baseline for an old session.",
-    rescue: "Rescue automatically at the session turn limit", rescueHint: "Requires the rule to be enabled. Calls system compaction after session_turn_limit_exceeded; never resends the task automatically.",
+    rescue: "Rescue at an explicit turn or context limit", rescueHint: "Requires the rule to be enabled. Attempts system compaction after an explicit turn/context limit; never resends the task automatically.",
     localOnly: "Settings stay on this device", save: "Save settings ↗", saved: "Saved · runtime status follows session events", changed: "Unsaved changes", saving: "Saving…",
     session: "Current session", waiting: "Waiting for session state", waitingHint: "Connect a session to see plugin-recorded counts.", currentSession: "Session ID", currentModel: "Main model", lastCompact: "Last compaction", updated: "Status updated",
     compact: "Compact with system now", compactPending: "Requesting compaction…", manualHint: "Compacts only; sends no message. Click Continue in the session when complete. Tasks are never resent automatically. Manual compaction also works with the rule disabled.",
     refresh: "Refresh status (keep unsaved settings)", retry: "Retry loading settings and session", refreshHint: "Refresh updates session status only and keeps unsaved settings. After an initialization failure, use it to retry the full load.",
-    flow: "Summarize. Then carry on.", step1: "Approach the threshold", step1Hint: "Leave headroom using plugin-recorded counts, which may be incomplete.", step2: "Call built-in system compaction", step2Hint: "Regular PI-Desktop can use /compact. Advanced summary mode requires the native SDK.", step3: "Review, then continue", step3Hint: "Check the result and click Continue in the session. The plugin never resends your task automatically.",
+    flow: "Summarize. Then carry on.", step1: "Monitor requests and context", step1Hint: "Checks model and tool-result boundaries to leave compaction headroom.", step2: "Compact before the next request", step2Hint: "Long tasks can compact during the loop, with an idle fallback every four seconds.", step3: "Confirm the checkpoint", step3Hint: "The host continues a running loop. A stopped task needs Continue; this plugin never resends it.",
     inspired: "Inspired by Save Xingchi 100 · Built for PI-Desktop", manual: "System compaction: button above or /compact in the session",
     preview: "UI preview only. Open this plugin in PI-Desktop for settings and session actions.", error: "Operation failed", unavailable: "Unavailable", notMatched: "Rule does not match", ready: "Ready", queued: "Compaction queued", busy: "Session busy", compacting: "Compacting", success: "Compaction complete", cooldown: "Automatic retry paused", stopped: "Stopped", unsupported: "Current mode unavailable",
+    reloadRequired: "Agent restart required", runtimeVersion: "Running extension", telemetryUpdated: "Telemetry sampled", restartHint: "Install the new package, fully quit and reopen PI-Desktop, then continue this session. Closing the plugin panel does not reload the Agent extension.",
+    waitingIdentity: "Waiting for provider identity", runtimeProvider: "runtime",
     permissionHint: "Grant desktop.control permission to call system /compact. Saving settings does not grant permission.",
     dedicatedLimit: "This session does not provide the full native SDK required by advanced summary mode. Use built-in system compaction in regular PI-Desktop.",
     systemUnavailable: "System /compact is currently unavailable for this session. Check the host connection and desktop.control permission; follow the runtime message.",
@@ -43,11 +45,13 @@
     enabled: "已启用", disabled: "未启用", allModelsHint: "不限定主模型，使用当前会话的系统压缩。", preview: "当前为界面预览。请在 PI-Desktop 中打开本插件以配置规则和操作当前会话。",
     changed: "有未保存的更改", saved: "已保存 · 运行状态以会话事件为准", saving: "保存中…", localOnly: "配置仅保存在本机", refresh: "刷新状态（保留未保存配置）", retry: "重试加载配置与会话",
     unavailable: "当前不可用", waiting: "等待会话状态", waitingHint: "连接当前会话后显示插件计数。", notMatched: "未匹配规则", ready: "就绪", queued: "压缩已排队", busy: "会话忙碌", compacting: "正在压缩", success: "压缩已完成", cooldown: "自动重试已暂停", error: "操作失败", stopped: "已停止", unsupported: "当前模式不可用",
+    reloadRequired: "需重启 Agent 扩展", runtimeVersion: "实际运行扩展", telemetryUpdated: "扩展采样时间", restartHint: "安装新版后请完整退出并重启 PI-Desktop，再继续原会话；只关闭面板不会刷新 Agent 扩展。",
+    waitingIdentity: "等待供应商身份确认", runtimeProvider: "运行标识",
     compact: "立即系统压缩", compactPending: "正在请求压缩…", permissionHint: "请授予 desktop.control 权限，以便调用系统 /compact；保存配置不会授予权限。",
     dedicatedLimit: "当前会话未提供高级摘要模式所需的完整原生 SDK；普通 PI-Desktop 请使用系统原生压缩。",
     systemUnavailable: "当前会话暂不可调用系统 /compact。请检查宿主连接与 desktop.control 授权，以运行状态提示为准。",
     loadFirst: "加载会话状态后可手动压缩。", connectSession: "连接会话后可手动调用系统 /compact。", busyHint: "会话忙碌，请等待空闲后再压缩。", compactingHint: "正在处理压缩请求，请稍候。", manualReady: "对上方显示的会话 ID 调用系统 /compact。",
-    sessionChanged: "会话已切换，请刷新会话状态后重试。", invalidResponse: "扩展返回的数据不完整，请点击刷新重试。", approximate: "插件记录计数，会话基线可能不完整。", progress: "距压缩阈值的插件记录轮次", enableLabel: "启用续航压缩",
+    sessionChanged: "会话已切换，请刷新会话状态后重试。", invalidResponse: "扩展返回的数据不完整，请点击刷新重试。", approximate: "插件记录计数，会话基线可能不完整。", progress: "距压缩阈值的插件记录轮次", enableLabel: "启用续航压缩", contextThreshold: "上下文占用率触发", contextUsage: "上下文占用率", contextHint: "读取宿主实时 tokens/窗口估算；当轮次计数不完整时，优先使用此信号触发。",
   };
   const originalText = new Map([...document.querySelectorAll("[data-i18n]")].map(node => [node.dataset.i18n, node.textContent]));
   const t = key => (locale.startsWith("zh") ? zh[key] || originalText.get(key) : en[key]) || key;
@@ -97,9 +101,10 @@
   function compatibility() {
     let key = "";
     if (initialized) {
-      if ($("compressionMode").value === "dedicated" && currentRuntime.capability !== "native") key = "dedicatedLimit";
+      if (currentRuntime.phase === "reloadRequired") key = "restartHint";
+      else if ($("compressionMode").value === "dedicated" && currentRuntime.capability !== "native") key = "dedicatedLimit";
       else if (currentRuntime.capability === "permissionRequired") key = "permissionHint";
-      else if ($("compressionMode").value === "system" && currentRuntime.sessionId && !currentRuntime.systemAvailable) key = "systemUnavailable";
+      else if ($("compressionMode").value === "system" && currentRuntime.sessionId && !currentRuntime.systemAvailable && currentRuntime.capability !== "boundary") key = "systemUnavailable";
     }
     $("compatibility").textContent = key ? t(key) : "";
     $("compatibility").hidden = !key;
@@ -119,14 +124,14 @@
     $("refresh").disabled = !bridge?.invoke || snapshotPending || manualRefreshing || compactPending;
     $("refresh").title = $("refresh").ariaLabel = t(initialized ? "refresh" : "retry");
     const phase = currentRuntime.phase;
-    $("compact").disabled = !initialized || !currentRuntime.systemAvailable || !currentRuntime.sessionId || compactPending || ["busy", "compacting"].includes(phase);
+    $("compact").disabled = !initialized || !currentRuntime.systemAvailable || !currentRuntime.sessionId || compactPending || ["busy", "compacting"].includes(phase) || currentRuntime.running === true;
     $("compact").textContent = t(compactPending ? "compactPending" : "compact");
     let hint = "manualReady";
     if (!bridge?.invoke) hint = "preview";
     else if (!initialized) hint = "loadFirst";
     else if (!currentRuntime.sessionId) hint = "connectSession";
     else if (compactPending || phase === "compacting") hint = "compactingHint";
-    else if (phase === "busy") hint = "busyHint";
+    else if (phase === "busy" || currentRuntime.running === true) hint = "busyHint";
     else if (!currentRuntime.systemAvailable) hint = currentRuntime.capability === "permissionRequired" ? "permissionHint" : "systemUnavailable";
     $("compactHint").textContent = t(hint);
     compatibility();
@@ -138,6 +143,7 @@
     $("rescueOnLimit").checked = saved.rescueOnLimit;
     $("sourceApi").value = typeof saved.sourceApi === "string" ? saved.sourceApi : "";
     $("threshold").value = saved.threshold ?? 90;
+    $("contextThreshold").value = saved.contextThreshold ?? 80;
     fillSelect("sourceModel", identity(saved.sourceProvider, saved.sourceModelId));
     fillSelect("compressionModel", identity(saved.compressionProvider, saved.compressionModelId));
     dirty = false;
@@ -154,18 +160,22 @@
     const status = currentRuntime;
     const phase = status.phase || "waiting";
     $("phase").textContent = t(phase);
-    $("statusDot").className = `dot ${["error", "cooldown", "unsupported"].includes(phase) ? "error" : ["ready", "queued", "success", "compacting"].includes(phase) ? "active" : ""}`;
+    $("statusDot").className = `dot ${["error", "cooldown", "unsupported", "reloadRequired", "notMatched", "waitingIdentity"].includes(phase) ? "error" : ["ready", "queued", "success", "compacting"].includes(phase) ? "active" : ""}`;
     $("count").textContent = Number.isInteger(status.count) ? `${status.countExact === false ? "≈" : ""}${status.count}` : "—";
     $("count").title = t("approximate");
     const max = Number.isInteger(status.threshold) ? status.threshold : saved?.threshold || 90;
     $("limit").textContent = max;
     $("progress").max = max;
     $("progress").value = Math.max(0, Math.min(status.count || 0, max));
+    const usage = status.contextUsage && Number.isFinite(status.contextUsage.percent) ? Math.round(status.contextUsage.percent) : null;
+    $("contextUsage").textContent = usage === null ? "—" : `${usage}%${status.contextUsage.contextWindow ? ` · ${status.contextUsage.tokens ?? "?"}/${status.contextUsage.contextWindow} tokens` : ""}`;
     $("runtimeMessage").textContent = status.message || t("waitingHint");
     $("runtimeSession").textContent = status.sessionId || "—";
-    $("runtimeModel").textContent = status.model ? `${status.model.provider} / ${status.model.id}${status.model.api ? ` · ${status.model.api}` : ""}` : "—";
+    $("runtimeModel").textContent = status.model ? `${status.model.configuredProviderId || status.model.provider} / ${status.model.id}${status.model.api ? ` · ${status.model.api}` : ""}${status.model.configuredProviderId ? ` · ${t("runtimeProvider")} ${status.model.provider}` : ""}` : "—";
     $("lastCompact").textContent = when(status.lastCompactAt);
     $("updated").textContent = when(status.updatedAt);
+    $("runtimeVersion").textContent = status.runtimeVersion ? `v${status.runtimeVersion}${status.extensionCurrent ? " ✓" : ""}` : "—";
+    $("telemetryUpdated").textContent = when(status.telemetryAt);
     updateControls();
   }
   function setRuntime(status) {
@@ -200,7 +210,7 @@
     const [sourceProvider = "", sourceModelId = ""] = modelParts($("sourceModel").value);
     const [compressionProvider = "", compressionModelId = ""] = modelParts($("compressionModel").value);
     const payload = { enabled: $("enabled").checked, sourceProvider, sourceModelId, sourceApi: $("sourceApi").value.trim(), compressionProvider, compressionModelId,
-      threshold: Number($("threshold").value), compressionMode: $("compressionMode").value, rescueOnLimit: $("rescueOnLimit").checked };
+      threshold: Number($("threshold").value), contextThreshold: Number($("contextThreshold").value), compressionMode: $("compressionMode").value, rescueOnLimit: $("rescueOnLimit").checked };
     saving = true;
     updateControls();
     renderSaveState();
@@ -210,6 +220,7 @@
       applySettings(result.settings);
       saveStateKey = "saved";
       notice();
+      await refresh();
     } catch (error) {
       dirty = true;
       notice(error.message, true);
@@ -304,8 +315,15 @@
       if (!appearanceChanged) appearance(value);
     } catch { /* 保留已收到的主题与语言。 */ }
     await loadSnapshot();
-    const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 5000);
-    window.addEventListener("pagehide", () => { clearInterval(timer); runtimeSequence += 1; }, { once: true });
+    const refreshVisible = () => { if (!document.hidden) void refresh(); };
+    document.addEventListener("visibilitychange", refreshVisible);
+    window.addEventListener("focus", refreshVisible);
+    const timer = setInterval(refreshVisible, 5000);
+    window.addEventListener("pagehide", () => {
+      clearInterval(timer); runtimeSequence += 1;
+      document.removeEventListener("visibilitychange", refreshVisible);
+      window.removeEventListener("focus", refreshVisible);
+    }, { once: true });
   }
   void start();
 })();

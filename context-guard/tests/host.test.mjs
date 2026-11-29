@@ -1,13 +1,15 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 const require = createRequire(import.meta.url);
 const { DEFAULTS } = require("../config.cjs");
 const host = require("../main.cjs");
 let dir; let stored = {}; let active = "session-a";
 const calls = []; const commands = new Map(); const listeners = new Map();
+const viewRequests = []; const toasts = [];
 const rows = [
   { key: "source/model", providerId: "source", modelId: "model", label: "主模型" },
   { key: "summary/model", providerId: "summary", modelId: "model", label: "压缩模型" },
@@ -26,7 +28,8 @@ before(async () => {
       assert.equal(request.operation, "agent/compact"); return { accepted: true };
     } },
     commands: { register: async value => commands.set(value.id, value), unregister: async id => commands.delete(id) },
-    events: { on: (name, fn) => listeners.set(name, fn), off: name => listeners.delete(name) }, ui: { showToast: async () => {}, openPanel: async () => {} },
+    events: { on: (name, fn) => listeners.set(name, fn), off: name => listeners.delete(name) },
+    ui: { showToast: async (...args) => { toasts.push(args); }, revealView: async value => { viewRequests.push(value); }, openPanel: async () => { assert.fail("管理入口不应再打开独立窗口"); } },
   };
 });
 after(async () => { await host.onUnload(); delete globalThis.pi; await rm(dir, { recursive: true, force: true }); });
@@ -74,13 +77,97 @@ test("手动系统压缩绑定目标会话，切换后拒绝，关闭规则仍�
   assert.deepEqual(calls.at(-1), { operation: "agent/compact", args: [{ sessionId: active }] });
   assert.ok(calls.every(call => ["agent/compact", "agent/getStatus"].includes(call.operation)));
 });
-test("命令和结算事件在加载时注册、卸载时清理", async () => {
+test("命令打开声明的右侧管理视图，绑定当前会话且加载时不抢焦点", async () => {
+  const manifest = JSON.parse(await readFile(join(import.meta.dirname, "../manifest.json"), "utf8"));
+  const view = manifest.contributes.views.find(row => row.id === "contextGuard");
+  assert.ok(view); assert.equal(view.icon, "shield"); assert.equal(view.entry, "renderer/index.html");
+  assert.ok(manifest.permissions.includes("ui.view")); assert.equal(manifest.permissions.includes("ui.panel"), false);
   await host.onLoad(); assert.ok(commands.has("context-guard.compact")); assert.ok(listeners.has("session:turnEnded"));
-  await host.onUnload(); assert.equal(commands.size, 0); assert.equal(listeners.size, 0);
+  assert.equal(viewRequests.length, 0);
+  await commands.get("context-guard.open").run();
+  assert.deepEqual(viewRequests.at(-1), { viewId: view.id, sessionId: active });
+  const previous = active; active = "";
+  try {
+    await commands.get("context-guard.open").run();
+    assert.deepEqual(viewRequests.at(-1), { viewId: view.id });
+  } finally { active = previous; await host.onUnload(); }
+  assert.equal(commands.size, 0); assert.equal(listeners.size, 0);
+});
+test("右侧视图接口缺失或未授权时明确提示，不回退成独立弹窗", async () => {
+  const reveal = pi.ui.revealView;
+  await host.onLoad();
+  try {
+    pi.ui.revealView = undefined;
+    await commands.get("context-guard.open").run();
+    assert.match(toasts.at(-1)[0], /右侧菜单.*ui.view/);
+    pi.ui.revealView = async () => { throw new Error("PERMISSION_DENIED"); };
+    await commands.get("context-guard.open").run();
+    assert.match(toasts.at(-1)[0], /ui.view.*授权/);
+  } finally { pi.ui.revealView = reveal; await host.onUnload(); }
 });
 test("任意通道和额外配置被拒绝，路径仅使用哈希", async () => {
   assert.equal((await host.onPanelInvoke("bad.channel")).ok, false);
   assert.equal((await host.onPanelInvoke("guard.save", { ...configured, secret: "x" })).ok, false);
   assert.match(host.statusName("../../outside"), /^status-[a-f0-9]{24}\.json$/);
   assert.match(host.controlName("../../outside"), /^system-[a-f0-9]{24}\.json$/);
+});
+
+test("能力目录兼容数组与 operations 包装，查询故障不误报权限", async () => {
+  stored = { ...DEFAULTS }; active = "capabilities";
+  const original = pi.desktop.listOperations;
+  try {
+    for (const catalog of [["agent/getStatus", "agent/compact"], { operations: [{ id: "agent/getStatus" }, { id: "agent/compact" }] }]) {
+      pi.desktop.listOperations = async () => catalog;
+      assert.equal((await host.onPanelInvoke("guard.status")).runtime.systemAvailable, true);
+    }
+    pi.desktop.listOperations = async () => { throw new Error("offline"); };
+    const result = await host.onPanelInvoke("guard.status");
+    assert.equal(result.runtime.systemAvailable, false); assert.match(result.runtime.message, /探测失败/);
+    assert.doesNotMatch(result.runtime.message, /授予/);
+  } finally { pi.desktop.listOperations = original; }
+});
+
+test("真实入口文件往返：宿主 UUID 摘要经 bindings.json 传给 custom 扩展，并触发空闲兜底", async () => {
+  const { RUNTIME_VERSION } = require("../config.cjs");
+  const service = "11111111-2222-4333-8444-555555555555";
+  const root = join(dir, "identity-integration");
+  const privateDir = join(root, "plugins", "data", "local.context-guard");
+  await mkdir(privateDir, { recursive: true });
+  const oldData = pi.plugin.getDataPath; const oldInvoke = pi.desktop.invoke;
+  const oldEnv = process.env.PI_DESKTOP_DATA_DIR;
+  let busy = true; let compacts = 0; let boundaryRequests = 0;
+  await host.onUnload(); active = "identity-integration";
+  stored = { ...DEFAULTS, enabled: true, sourceProvider: service, sourceModelId: "gpt-6.1-sol", threshold: 98 };
+  const model = { provider: "custom", id: stored.sourceModelId, api: stored.sourceApi };
+  try {
+    pi.plugin.getDataPath = async () => privateDir;
+    pi.desktop.invoke = async request => {
+      if (request.operation === "session/list") return { sessions: [{ id: active, providerId: service, modelId: model.id }] };
+      if (request.operation === "agent/getStatus") return { status: { isRunning: busy } };
+      assert.equal(request.operation, "agent/compact"); compacts++; return { accepted: true };
+    };
+    await writeFile(join(privateDir, "settings.json"), JSON.stringify(stored));
+    await writeFile(join(privateDir, host.statusName(active)), JSON.stringify({ schemaVersion: 2, sessionId: active,
+      runtimeVersion: RUNTIME_VERSION, compressionMode: "system", model, requestSerial: 156, checkpointSerial: 0 }));
+    const status = await host.onPanelInvoke("guard.status");
+    assert.equal(status.ok, true); assert.equal(status.runtime.phase, "busy");
+    assert.equal(status.runtime.model.configuredProviderId, service);
+    assert.ok((await readFile(join(privateDir, "bindings.json"), "utf8")).includes(service));
+    process.env.PI_DESKTOP_DATA_DIR = root;
+    const entry = await import(`${pathToFileURL(join(import.meta.dirname, "../extension/index.mjs")).href}?binding-integration`);
+    const handlers = entry.default({ on() {} });
+    await handlers.turn_end({}, { model, sessionManager: { getSessionId: () => active, getBranch: () => [], getLeafId: () => null },
+      modelRegistry: { find() {} }, isIdle: () => false, getContextUsage: () => ({ percent: 59 }), compact: () => { boundaryRequests++; } });
+    const telemetry = JSON.parse(await readFile(join(privateDir, host.statusName(active)), "utf8"));
+    assert.equal(boundaryRequests, 1); assert.equal(telemetry.phase, "queued");
+    assert.equal(telemetry.model.configuredProviderId, service); assert.equal(telemetry.count, 156);
+    busy = false; await host.onLoad(); await host.pollActive();
+    assert.equal(compacts, 1);
+    const control = JSON.parse(await readFile(join(privateDir, host.controlName(active)), "utf8"));
+    assert.equal(control.phase, "success"); assert.equal(control.baseSerial, 156);
+  } finally {
+    await host.onUnload(); pi.plugin.getDataPath = oldData; pi.desktop.invoke = oldInvoke;
+    if (oldEnv === undefined) delete process.env.PI_DESKTOP_DATA_DIR; else process.env.PI_DESKTOP_DATA_DIR = oldEnv;
+    stored = { ...DEFAULTS };
+  }
 });
