@@ -1,46 +1,19 @@
-/**
- * Format on Edit —— agent extension 入口。
- *
- * 接线：`tool_result` 钩子（宿主在 `afterToolCall` 触发，可替换 content）。
- * 在 `Edit` / `Write` 成功之后，按扩展名跑 formatter，然后**必须**把新的
- * 4-hex tag 回传给模型 —— 否则文件内容变了、tag 没变，模型下一次 Edit
- * 会直接 EDIT_PARSE_FAILED。
- *
- * 权限：只需要 `agent.extension`。因为 `exec` 跑在 sidecar 且带会话 cwd，
- * 不需要 `fs.*` 或进程权限。
- *
- * 已核实的宿主契约：
- *   - runtime.ts:2049 `tool_result` 事件含 { toolName, toolCallId, input, content, details, isError }
- *   - runner.ts `exec` 在 sidecar 里、以会话 cwd 运行（spec 16 §7.5）
- *   - tag 算法见 crates/host-core/src/tools/hashline/tag.rs:93-123
- *
- * 三个刻意的保守选择：
- *   1. 默认**关闭**：需要显式 `pluginSettings.formatOnEdit === true`。
- *   2. 任何一步失败都退回**原结果**，绝不因为格式化把一次成功的编辑变成失败。
- *   3. 自带 8 秒超时（宿主的结果型事件 30 秒就放弃），超时即放弃并说明。
- */
-
-import { statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { isAbsolute, relative, resolve, dirname as pathDirname } from "node:path";
-import { executableFor, findProjectFile, projectDeclares } from "./project.mjs";
-
+/** 编辑后的受保护处理：隔离计算、条件提交、结果同步和强制重读。 */
+import { readFile, stat } from "node:fs/promises";
+import { dirname } from "node:path";
 import {
-  FORMAT_TIMEOUT_MS,
-  MAX_FORMAT_BYTES,
-  VERIFY_TIMEOUT_MS,
-  formatNotice,
-  planFormat,
-  planVerify,
-  tagOf,
-  verifyNotice,
+  MAX_FORMAT_BYTES, VERIFY_TIMEOUT_MS, formatNotice, planFormat, planVerify, tagOf, verifyNotice,
 } from "./core.mjs";
+import { executableFor, findProjectFile, projectDeclares } from "./project.mjs";
+import * as defaultExecution from "./execution.mjs";
+import { ReadFence } from "./fence.mjs";
+import {
+  PLUGIN_VERSION, appendNotice, pathKey, reconcileResult, replaceStaleTag, resolvePath, resultRecord,
+} from "./result.mjs";
 import { readPluginSettings } from "./settings.mjs";
 
-/** 兜底键。 */
+const MAX_POSTPROCESS_MS = 24000;
 const FALLBACK = "__fallback__";
-
-/** 每个会话的统计，供状态工具使用。 */
 const stats = new Map();
 
 function statsFor(key) {
@@ -52,415 +25,292 @@ function statsFor(key) {
   return entry;
 }
 
-/** 会话键：ctx 上没有 sessionId，只能经 sessionManager 拿。 */
 function sessionKeyOf(event, ctx) {
-  const fromEvent = event && (event.sessionId ?? event.session_id);
-  if (typeof fromEvent === "string" && fromEvent) return fromEvent;
+  const supplied = event?.sessionId ?? event?.session_id;
+  if (typeof supplied === "string" && supplied) return supplied;
   try {
-    const fromCtx = ctx?.sessionManager?.getSessionId?.();
-    if (typeof fromCtx === "string" && fromCtx) return fromCtx;
-  } catch {
-    // runner 销毁后不可用。
-  }
+    const key = ctx?.sessionManager?.getSessionId?.();
+    if (typeof key === "string" && key) return key;
+  } catch { /* 会话关闭期间保持兜底。 */ }
   return FALLBACK;
 }
 
-/**
- * 是否启用。默认关闭 —— 自动改写用户文件这件事，没有明确许可就不做。
- * 设置来自 settings.mjs（读宿主的 plugins/data/<id>/settings.json）。
- */
-function isEnabled() {
-  return readPluginSettings().formatOnEdit === true;
+function isEnabled() { return readPluginSettings().formatOnEdit === true; }
+function isVerifyEnabled() { return readPluginSettings().verifyOnEdit === true; }
+function inputPath(event) {
+  const args = event?.input;
+  return typeof args?.path === "string" && args.path ? args.path : typeof args?.file_path === "string" ? args.file_path : "";
+}
+function countLines(text) {
+  if (!text) return 0;
+  const lf = text.replace(/\r\n?/g, "\n");
+  return lf.split("\n").length - (lf.endsWith("\n") ? 1 : 0);
 }
 
-/** 是否启用验证。同样默认关闭：项目级 checker 可能很慢。 */
-function isVerifyEnabled() {
-  return readPluginSettings().verifyOnEdit === true;
-}
-
-/** 相对路径以会话 cwd 为基准。 */
-function resolvePath(filePath, ctx) {
-  const raw = String(filePath ?? "");
-  if (isAbsolute(raw)) return resolve(raw);
-  const cwd = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
-  return resolve(cwd, raw);
-}
-
-/**
- * 跑 formatter。
- *
- * `exec` 是工厂入参 `pi` 上的成员（runner.ts:923），**不在事件 ctx 上** ——
- * tool_result 事件的 ctx 来自 createContext（runner.ts:713-739），没有 exec。
- * 宿主实现（runner.ts:635-671）以会话 cwd 无 shell spawn，结果形状是
- * `{ stdout, stderr, code, killed }`；options.timeout 到点会 SIGTERM 子进程，
- * 因此不会在 formatter 还在写盘时就去重读文件。
- *
- * @returns {Promise<{ok: boolean, reason?: string}>}
- */
-async function runFormatter(pi, formatter, absolutePath, ctx, cache) {
+async function snapshotOf(path, signal) {
   try {
-    const executable = executableFor(formatter.command, absolutePath, ctx, cache);
-    const argv = [...executable.args, ...formatter.args, absolutePath];
-    const result = await pi.exec(executable.command, argv, { timeout: FORMAT_TIMEOUT_MS, cwd: pathDirname(absolutePath), maxBuffer: 4096 });
-    const code = typeof result?.code === "number" ? result.code : undefined;
-    if (code !== 0 || result?.killed === true) {
-      const stderr = typeof result?.stderr === "string" ? result.stderr.trim().slice(0, 300) : "";
-      const why = result?.killed === true ? "timed out (SIGTERM)" : code === undefined ? "returned no exit code" : `exited ${code}`;
-      return { ok: false, reason: `${formatter.id} ${why}${stderr ? `: ${stderr}` : ""}` };
-    }
-    return { ok: true };
+    const info = await stat(path);
+    if (!info.isFile()) return { tag: null, reason: "not a regular file" };
+    const signature = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+    if (info.size > MAX_FORMAT_BYTES) return { tag: null, size: info.size, signature, reason: "file too large" };
+    const bytes = await readFile(path, { signal });
+    if (bytes.length > MAX_FORMAT_BYTES) return { tag: null, size: bytes.length, reason: "file too large" };
+    return { bytes, size: bytes.length, tag: tagOf(bytes), lines: countLines(bytes.toString("utf8")), signature };
   } catch (error) {
-    return { ok: false, reason: `${formatter.id} failed: ${error instanceof Error ? error.message : String(error)}` };
+    return { tag: null, reason: `cannot read: ${error instanceof Error ? error.message : String(error)}` };
   }
 }
-
-/**
- * 把工具结果文本里残留的旧 tag 换成新 tag。
- *
- * 宿主 Edit/Write 的结果里带 `[path#TAG]` 头，那个 tag 是「格式化前」算的。
- * 只追加说明的话，模型会同时看到结构化头里的旧 tag 和说明里的新 tag，而
- * 模型大多直接信头里的值 —— 旧 tag 残留是每次格式化都会发生的高概率失效。
- * 只替换行首的目标文件头，不改正文或其他同 tag 文件的头。
- */
-function replaceStaleTag(content, oldTag, newTag, filePath, ctx) {
-  if (!Array.isArray(content) || !oldTag || !newTag || oldTag === newTag) return content;
-  const pattern = /^\[([^\r\n]+)#([0-9a-f]{4})\]/gim;
-  return content.map((part) => {
-    if (!part || part.type !== "text" || typeof part.text !== "string") return part;
-    const next = part.text.replace(pattern, (header, path, tag) => {
-      if (tag.toUpperCase() !== oldTag.toUpperCase()) return header;
-      if (filePath && relative(resolvePath(path, ctx), resolvePath(filePath, ctx)) !== "") return header;
-      return `[${path}#${newTag}]`;
-    });
-    return next === part.text ? part : { ...part, text: next };
-  });
+function sameSnapshot(left, right) {
+  if (left?.bytes && right?.bytes) return left.bytes.equals(right.bytes);
+  return Boolean(left?.signature && right?.signature && left.signature === right.signature);
 }
+function expired(control) { return control.signal?.aborted || Date.now() >= control.deadline; }
 
-/** 把说明追加到工具结果的文本内容上。 */
-function appendNotice(content, notice) {
-  if (!Array.isArray(content)) return content;
-  const index = content.findIndex((part) => part && part.type === "text" && typeof part.text === "string");
-  if (index === -1) {
-    return [...content, { type: "text", text: notice }];
-  }
-  const next = content.slice();
-  next[index] = { ...next[index], text: `${next[index].text}${notice}` };
-  return next;
-}
-
-/* ------------------------------------------------------- 格式化：单独一步 */
-
-/**
- * 跑格式化并按需回传新 tag。
- *
- * 返回**新的 content**，或 `undefined` 表示「这次不改结果」。
- * 抽成独立函数是为了让验证与格式化互不牵连：一个没开、一个没匹配上，
- * 都不该让另一个失效（v0.3.0 的核心重构）。
- */
-async function applyFormat(pi, event, ctx, entry, cache = new Map()) {
-  const toolName = event?.toolName;
-  const input = event?.input;
-  const filePath = typeof input?.path === "string" && input.path ? input.path : input?.file_path;
-  const args = { ...input, path: typeof filePath === "string" && filePath ? resolvePath(filePath, ctx) : "" };
-  const isError = event?.isError === true;
-
-  // 先用闸门判一次（不含 exists）：判断「是不是写文件 + 有没有 formatter」。
-  const preliminary = planFormat({ toolName, args, isError, exists: () => true });
-
-  if (!preliminary.format) {
-    if (toolName === "Edit" || toolName === "Write") entry.skipped += 1;
-    entry.last = { tool: toolName, file: preliminary.filePath, reason: preliminary.reason };
-    return undefined;
-  }
-
-  const absolutePath = resolvePath(preliminary.filePath, ctx);
+/** 只向执行模块提交字节快照，formatter 不能直接写源码。 */
+async function applyFormat(pi, event, ctx, entry, cache = new Map(), control = {}) {
+  const execution = control.execution ?? defaultExecution;
+  const path = inputPath(event);
+  const absolutePath = path ? resolvePath(path, ctx) : "";
   const plan = planFormat({
-    toolName,
-    args: { ...args, path: absolutePath },
-    isError,
+    toolName: event?.toolName, args: { ...event?.input, path: absolutePath }, isError: event?.isError === true,
     exists: (name) => projectDeclares(name, absolutePath, ctx, cache),
   });
   if (!plan.format) {
     entry.skipped += 1;
-    entry.last = { tool: toolName, file: preliminary.filePath, reason: plan.reason };
+    entry.last = { tool: event?.toolName, file: path, reason: plan.reason };
     return undefined;
   }
-
-  // 先 stat 限制体积，避免为不应处理的大文件分配完整 Buffer。
-  let before;
-  try {
-    if (statSync(absolutePath).size > MAX_FORMAT_BYTES) {
-      entry.skipped += 1;
-      entry.last = { tool: toolName, file: preliminary.filePath, reason: "file too large" };
-      return undefined;
-    }
-    before = await readFile(absolutePath);
-    if (before.byteLength > MAX_FORMAT_BYTES) {
-      entry.skipped += 1;
-      entry.last = { tool: toolName, file: preliminary.filePath, reason: "file too large" };
-      return undefined;
-    }
-  } catch (error) {
+  const before = await snapshotOf(absolutePath, control.signal);
+  if (!before.bytes) {
     entry.skipped += 1;
-    entry.last = {
-      tool: toolName,
-      file: preliminary.filePath,
-      reason: `cannot read: ${error instanceof Error ? error.message : String(error)}`,
-    };
+    entry.last = { tool: event.toolName, file: path, reason: before.reason };
     return undefined;
   }
-
-  const oldTag = tagOf(before);
-  const outcome = await runFormatter(pi, plan.formatter, absolutePath, ctx, cache);
-  if (!outcome.ok) entry.failed += 1;
-  else entry.formatted += 1;
-  entry.last = { tool: toolName, file: filePath, reason: outcome.ok ? "formatted" : outcome.reason };
-
-  // 失败也可能已经写盘；必须重读，不能继续把旧 tag 当作当前 tag。
-  let after;
+  const receiptTag = resultRecord(event)?.tag;
+  if (receiptTag && String(receiptTag).toUpperCase() !== before.tag) {
+    entry.skipped += 1;
+    entry.last = { tool: event.toolName, file: path, reason: "file changed after the tool result" };
+    return { before, snapshot: before, status: "skipped", reason: entry.last.reason, requiresRead: true };
+  }
+  let outcome;
+  let committed;
   try {
-    after = await readFile(absolutePath);
-  } catch {
-    return appendNotice(event.content, `\n\n[format-on-edit] ${outcome.ok ? "formatted" : "skipped formatting"} ${filePath}${outcome.reason ? `: ${outcome.reason}` : ""}. Cannot read the final file; re-read it before the next Edit.`);
+    outcome = await execution.renderFormat(pi, plan.formatter, absolutePath, before.bytes, ctx, cache, control);
+    if (outcome.ok && !Buffer.isBuffer(outcome.output)) outcome = { ok: false, reason: "formatter returned no complete byte output" };
+    if (outcome.ok && outcome.output.length > MAX_FORMAT_BYTES) outcome = { ok: false, reason: "formatter output exceeds 2 MiB" };
+    if (outcome.ok && expired(control)) outcome = { ok: false, reason: "formatting cancelled or exceeded the post-processing deadline" };
+    if (outcome.ok && !before.bytes.equals(outcome.output)) {
+      committed = await execution.commitFormatted(pi, absolutePath, before.bytes, outcome.output, ctx, control);
+    } else if (outcome.ok) committed = { ok: true, changed: false };
+  } catch (error) {
+    outcome = { ok: false, reason: error instanceof Error ? error.message : String(error) };
   }
-  const unchanged = before.equals(after);
-  const newTag = unchanged ? oldTag : tagOf(after);
-  entry.last = { ...entry.last, oldTag, newTag };
-  const updatedContent = replaceStaleTag(event.content, oldTag, newTag, absolutePath, ctx);
-  if (!outcome.ok) {
-    return appendNotice(updatedContent, `\n\n[format-on-edit] skipped formatting ${filePath}: ${outcome.reason}. Current file tag: ${newTag}.${unchanged ? "" : " File changed before failure; re-read it for exact line numbers."}`);
+  // 取消时仍读取已落盘状态；读失败会移除旧锚点并要求 Read。
+  const snapshot = await snapshotOf(absolutePath);
+  let status;
+  let reason;
+  if (!outcome?.ok) {
+    status = "failed";
+    reason = outcome?.reason ?? "formatting failed";
+    entry.failed += 1;
+  } else if (!committed?.ok) {
+    status = "skipped";
+    reason = committed?.reason ?? "protected commit refused the write";
+    entry.skipped += 1;
+  } else {
+    status = "formatted";
+    reason = "formatted";
+    entry.formatted += 1;
   }
-  const changedLines = unchanged ? 0 : countLines(after.toString("utf8")) - countLines(before.toString("utf8"));
-  return appendNotice(
-    updatedContent,
-    formatNotice({
-      filePath: preliminary.filePath,
-      oldTag,
-      newTag,
-      changedLines,
-      formatterId: plan.formatter.id,
-    }),
-  );
+  entry.last = { tool: event.toolName, file: path, reason, oldTag: before.tag, newTag: snapshot.tag };
+  return {
+    before, snapshot, status, reason, formatterId: plan.formatter.id,
+    requiresRead: !snapshot.tag || !sameSnapshot(before, snapshot) || committed?.conflict === true,
+  };
 }
 
-/* --------------------------------------------------------- 验证：单独一步 */
-
-/**
- * 跑验证并把结果并入 content。
- *
- * 返回新的 content 或 `undefined`（表示这次不改结果）。
- *
- * **失败必须可见**（fork L26）：验证失败的输出直接写进工具结果，
- * 模型因此知道「改动还没完成」，而不是以为一切正常。
- */
-async function applyVerify(pi, event, ctx, entry, content, settings = readPluginSettings(), cache = new Map()) {
-  const toolName = event?.toolName;
-  const args = event?.input;
-  const isError = event?.isError === true;
-  const filePath = typeof args?.path === "string" && args.path ? args.path : args?.file_path;
-  const absolutePath = typeof filePath === "string" && filePath ? resolvePath(filePath, ctx) : "";
+/** 验证结束后重新检查源码，包含自定义 --fix 命令的修改。 */
+async function applyVerify(pi, event, ctx, entry, _content, settings = readPluginSettings(), cache = new Map(), control = {}) {
+  const execution = control.execution ?? defaultExecution;
+  const path = inputPath(event);
+  const absolutePath = path ? resolvePath(path, ctx) : "";
   const plan = planVerify({
-    toolName,
-    args: { ...args, path: absolutePath },
-    isError,
-    exists: (name) => projectDeclares(name, absolutePath, ctx, cache),
-    command: typeof settings.verifyCommand === "string" ? settings.verifyCommand : "",
+    toolName: event?.toolName, args: { ...event?.input, path: absolutePath }, isError: event?.isError === true,
+    exists: (name) => projectDeclares(name, absolutePath, ctx, cache), command: settings.verifyCommand,
   });
-
   if (!plan.verify) {
-    if (toolName === "Edit" || toolName === "Write") entry.verifySkipped += 1;
-    entry.lastVerify = { tool: toolName, file: filePath, reason: plan.reason, skipped: true };
+    entry.verifySkipped += 1;
+    entry.lastVerify = { tool: event?.toolName, file: path, reason: plan.reason, skipped: true };
     return undefined;
   }
-
-  const checkerArgs = plan.checker.args.map((arg) => arg.replaceAll("{file}", absolutePath));
-  const argv = [plan.checker.command, ...checkerArgs];
-
-  let ok = false;
-  let exitCode;
+  let cwd = ctx?.cwd || process.cwd();
+  const config = plan.checker.id === "tsc" ? findProjectFile("tsconfig.json", absolutePath, ctx) : null;
+  if (plan.checker.id === "tsc" && !config) {
+    entry.verifySkipped += 1;
+    entry.lastVerify = { tool: event.toolName, file: path, reason: "no tsconfig.json in project", skipped: true };
+    return { notice: verifyNotice({ filePath: path, skippedReason: entry.lastVerify.reason }) };
+  }
+  const before = await snapshotOf(absolutePath, control.signal);
+  let result;
   let output = "";
-  let timedOut = false;
-
   try {
     if (plan.checker.error) throw new Error(plan.checker.error);
-    let cwd = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
-    const config = plan.checker.id === "tsc" ? findProjectFile("tsconfig.json", absolutePath, ctx) : null;
-    if (plan.checker.id === "tsc" && !config) {
-      entry.verifySkipped += 1;
-      entry.lastVerify = { tool: toolName, file: filePath, reason: "no tsconfig.json in project", skipped: true };
-      return appendNotice(content, verifyNotice({ filePath, skippedReason: entry.lastVerify.reason }));
-    }
-    const executable = plan.checker.id === "custom"
-      ? { command: argv[0], args: argv.slice(1) }
-      : executableFor(plan.checker.command, absolutePath, ctx, cache);
-    const execArgs = plan.checker.id === "custom" ? executable.args : [...executable.args, ...argv.slice(1)];
-    if (config) {
-      cwd = pathDirname(config);
-      execArgs.push("--project", config);
-    }
-    const result = await pi.exec(executable.command, execArgs, { timeout: VERIFY_TIMEOUT_MS, cwd, maxBuffer: 4096 });
-    exitCode = typeof result?.code === "number" ? result.code : undefined;
-    timedOut = result?.killed === true;
-    const stdout = typeof result?.stdout === "string" ? result.stdout : "";
-    const stderr = typeof result?.stderr === "string" ? result.stderr : "";
-    // checker 通常把诊断写 stdout（tsc）或 stderr（多数 linter），两处都收。
-    output = [stdout, stderr].filter((text) => text.trim()).join("\n").trim();
-    if (exitCode === undefined && !output) output = "Checker returned no exit code.";
-    ok = exitCode === 0 && !timedOut;
+    if (expired(control)) throw new Error("verification cancelled or exceeded the post-processing deadline");
+    const executable = plan.checker.id === "custom" ? { command: plan.checker.command, args: [] } : executableFor(plan.checker.command, absolutePath, ctx, cache);
+    const args = [...executable.args, ...plan.checker.args.map((arg) => arg.replaceAll("{file}", absolutePath))];
+    if (config) { cwd = dirname(config); args.push("--project", config); }
+    result = await execution.runCommand(pi, executable.command, args, ctx, { ...control, cwd, timeout: VERIFY_TIMEOUT_MS, maxOutputBytes: 16384 });
+    output = [result.stdout, result.stderr, result.reason].filter((value) => typeof value === "string" && value.trim()).join("\n").trim();
+    if (typeof result.code !== "number" && !output) output = "Checker returned no exit code.";
   } catch (error) {
-    exitCode = undefined;
+    result = { killed: false };
     output = error instanceof Error ? error.message : String(error);
-    ok = false;
   }
-
-  if (ok) entry.verifyPassed += 1;
-  else entry.verifyFailed += 1;
-  entry.lastVerify = { tool: toolName, file: plan.filePath, checker: plan.checker.id, ok, exitCode };
-
-  return appendNotice(
-    content,
-    verifyNotice({
-      filePath: plan.filePath,
-      checkerId: plan.checker.id,
-      ok,
-      exitCode,
-      output,
-      timedOut,
-    }),
-  );
+  const snapshot = await snapshotOf(absolutePath);
+  const ok = result.code === 0 && result.killed !== true && !expired(control);
+  if (ok) entry.verifyPassed += 1; else entry.verifyFailed += 1;
+  const changed = !sameSnapshot(before, snapshot);
+  entry.lastVerify = { tool: event.toolName, file: path, checker: plan.checker.id, ok, exitCode: result.code, changed };
+  return {
+    before, snapshot, requiresRead: changed || !snapshot.tag,
+    notice: verifyNotice({ filePath: path, checkerId: plan.checker.id, ok, exitCode: result.code, output, timedOut: result.timedOut || result.killed })
+      + (changed ? "\n[format-on-edit] File content changed during verification; the final tag has been refreshed." : ""),
+  };
 }
 
-export default function formatOnEdit(pi) {
+export default function formatOnEdit(pi, options = {}) {
+  const execution = options.execution ?? defaultExecution;
+  const fence = new ReadFence();
+  const active = new Map();
+  const operations = new Set();
+
+  pi.on("tool_call", async (event, ctx) => {
+    const path = inputPath(event);
+    if (!path || !["Read", "Edit", "Write"].includes(event?.toolName)) return undefined;
+    const key = pathKey(path, ctx);
+    const waitUntil = Date.now() + 25000;
+    while (active.has(key)) {
+      const left = waitUntil - Date.now();
+      if (left <= 0) return { block: true, reason: `[format-on-edit] Post-processing is still active for ${path}; retry after it finishes.` };
+      let timer;
+      try { await Promise.race([active.get(key).promise, new Promise((resolve) => { timer = setTimeout(resolve, left); })]); }
+      finally { clearTimeout(timer); }
+    }
+    if (event.toolName === "Edit") {
+      const pending = fence.get(sessionKeyOf(event, ctx), path, ctx);
+      if (pending) return { block: true, reason: `[format-on-edit] ${pending.reason}. Read ${path} successfully before the next Edit; a refreshed tag alone does not refresh line numbers.` };
+    }
+    return undefined;
+  });
+
   pi.on("tool_result", async (event, ctx) => {
-    try {
-      // 非写文件事件直接返回，避免每次 Read/Grep/Bash 都同步读设置。
-      if (event?.toolName !== "Edit" && event?.toolName !== "Write") return undefined;
-      const settings = readPluginSettings();
-      const formatEnabled = settings.formatOnEdit === true;
-      const verifyEnabled = settings.verifyOnEdit === true;
-      if (!formatEnabled && !verifyEnabled) return undefined;
-
-      const key = sessionKeyOf(event, ctx);
-      const entry = statsFor(key);
-      entry.considered += 1;
-
-      const cache = new Map();
-      let content = event.content;
-      let changed = false;
-
-      // 顺序是刻意的：先格式化再验证。验证必须跑在「最终内容」上，
-      // 否则格式化改动的类型错误会被漏掉。
-      if (formatEnabled) {
-        const formatted = await applyFormat(pi, event, ctx, entry, cache);
-        if (formatted !== undefined) {
-          content = formatted;
-          changed = true;
-        }
-      }
-
-      if (verifyEnabled) {
-        const verified = await applyVerify(pi, event, ctx, entry, content, settings, cache);
-        if (verified !== undefined) {
-          content = verified;
-          changed = true;
-        }
-      }
-
-      if (!changed) return undefined;
-      return { content };
-    } catch (error) {
-      // 任何内部异常都不该影响这次编辑的结果。
-      try {
-        pi.log?.("warn", "format-on-edit tool_result failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      } catch {
-        // 日志失败也不再抛。
-      }
+    const session = sessionKeyOf(event, ctx);
+    if (event?.toolName === "Read") {
+      await fence.observeRead(session, event, ctx);
       return undefined;
+    }
+    if (event?.toolName !== "Edit" && event?.toolName !== "Write") return undefined;
+    const path = inputPath(event);
+    if (!path) return undefined;
+    const absolutePath = resolvePath(path, ctx);
+    if (event.isError !== true && event.toolName === "Write") fence.clear(session, path, ctx);
+    const settings = readPluginSettings();
+    if (settings.formatOnEdit !== true && settings.verifyOnEdit !== true) return undefined;
+    const entry = statsFor(session);
+    entry.considered += 1;
+    const data = resultRecord(event);
+    if (event.isError === true || data?.deleted === true || data?.movedFrom) {
+      if (settings.formatOnEdit === true) { entry.skipped += 1; entry.last = { tool: event.toolName, file: path, reason: event.isError ? "tool call failed" : "file deleted or moved" }; }
+      if (settings.verifyOnEdit === true) { entry.verifySkipped += 1; entry.lastVerify = { tool: event.toolName, file: path, skipped: true, reason: entry.last?.reason ?? "file deleted or moved" }; }
+      if (data?.deleted || data?.movedFrom) fence.clear(session, path, ctx);
+      return undefined;
+    }
+    const key = pathKey(path, ctx);
+    const previous = active.get(key)?.promise;
+    const controller = new AbortController();
+    let release;
+    const done = new Promise((resolve) => { release = resolve; });
+    const operation = { session, controller, promise: previous ? previous.then(() => done) : done };
+    active.set(key, operation);
+    operations.add(operation);
+    const control = { execution, signal: controller.signal, deadline: Date.now() + MAX_POSTPROCESS_MS };
+    try {
+      if (previous) {
+        let timer;
+        try {
+          await Promise.race([previous, new Promise((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error("Post-processing queue deadline exceeded")), Math.max(0, control.deadline - Date.now()));
+          })]);
+        } finally { clearTimeout(timer); }
+      }
+      if (controller.signal.aborted) return undefined;
+      const cache = new Map();
+      const formatted = settings.formatOnEdit === true ? await applyFormat(pi, event, ctx, entry, cache, control) : undefined;
+      const verified = settings.verifyOnEdit === true ? await applyVerify(pi, event, ctx, entry, event.content, settings, cache, control) : undefined;
+      if (!formatted && !verified) return undefined;
+      if (controller.signal.aborted) return undefined;
+      const snapshot = verified?.snapshot ?? formatted?.snapshot;
+      const receiptTag = resultRecord(event)?.tag;
+      const receiptChanged = Boolean(snapshot?.tag && receiptTag && snapshot.tag !== String(receiptTag).toUpperCase());
+      const requiresRead = formatted?.requiresRead === true || verified?.requiresRead === true || receiptChanged;
+      const reason = requiresRead ? "Post-processing changed the file or could not confirm its final state" : "";
+      if (requiresRead) fence.mark(session, path, ctx, reason);
+      let out = snapshot ? reconcileResult(event, absolutePath, snapshot, ctx, { requiresRead, reason }) : { content: event.content };
+      if (formatted) {
+        const notice = formatted.status === "formatted"
+          ? formatNotice({ filePath: path, oldTag: formatted.before?.tag, newTag: snapshot?.tag, changedLines: snapshot?.lines === undefined ? undefined : snapshot.lines - formatted.before.lines, formatterId: formatted.formatterId, requiresRead })
+          : `\n\n[format-on-edit] skipped formatting ${path}: ${formatted.reason}.${snapshot?.tag ? ` Current file tag: ${snapshot.tag}.` : ""}`;
+        out.content = appendNotice(out.content, notice);
+        if (entry.last && snapshot) entry.last = { ...entry.last, newTag: snapshot.tag };
+      }
+      if (verified?.notice) out.content = appendNotice(out.content, verified.notice);
+      if (requiresRead) out.content = appendNotice(out.content, `\n[format-on-edit] REQUIRED: Read ${path} before another Edit. Previous line numbers must not be reused.`);
+      return out;
+    } catch (error) {
+      if (controller.signal.aborted) return undefined;
+      entry.failed += 1;
+      fence.mark(session, path, ctx, "Post-processing ended unexpectedly");
+      try { pi.log?.("warn", "format-on-edit post-processing failed", { error: String(error) }); } catch { /* 日志不影响编辑结果。 */ }
+      const snapshot = await snapshotOf(absolutePath);
+      const out = reconcileResult(event, absolutePath, snapshot, ctx, { requiresRead: true, reason: "post-processing failed" });
+      out.content = appendNotice(out.content, `\n[format-on-edit] Post-processing failed: ${String(error)}. Read ${path} before another Edit.`);
+      return out;
+    } finally {
+      release();
+      operations.delete(operation);
+      if (active.get(key) === operation) active.delete(key);
     }
   });
 
   pi.on("session_shutdown", (event, ctx) => {
-    stats.delete(sessionKeyOf(event, ctx));
-    return undefined;
+    const session = sessionKeyOf(event, ctx);
+    for (const operation of operations) if (operation.session === session) operation.controller.abort();
+    fence.shutdown(session);
+    stats.delete(session);
   });
 
-  /**
-   * 只读状态工具：让用户与模型确认「到底格式化过没有、为什么没做」。
-   * 失败原因尤其重要 —— 静默不格式化比报错更难排查。
-   */
   pi.registerTool({
-    name: "format_on_edit_status",
-    label: "Format on Edit status",
-    description:
-      "Report whether format-on-edit is enabled in this session and what it has done: how many edits it considered, " +
-      "formatted, skipped and failed, plus the last decision and its reason. Read-only. Use it when a file was edited " +
-      "but not reformatted and you want to know why.",
+    name: "format_on_edit_status", label: "Format on Edit status",
+    description: "Report formatting and verification switches, counters, recent decisions and pending required Reads. Read-only.",
     parameters: { type: "object", properties: {}, required: [] },
-    execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
-      const key = sessionKeyOf(undefined, ctx);
-      const entry = statsFor(key);
+    execute(_id, _params, _signal, _onUpdate, ctx) {
+      const session = sessionKeyOf(undefined, ctx);
+      const entry = statsFor(session);
       const settings = readPluginSettings();
       const enabled = settings.formatOnEdit === true;
       const verifyEnabled = settings.verifyOnEdit === true;
+      const pendingReads = fence.count(session);
       const lines = [
-        `formatting: ${enabled}`,
-        enabled
-          ? "  mode: reformat after Edit and Write, then report the new file tag"
-          : "  mode: reporting only (formatting is off)",
-        `verification: ${verifyEnabled}`,
-        verifyEnabled
-          ? "  mode: run the project checker after Edit and Write and put failures into the tool result"
-          : "  mode: off (verification failures would be invisible)",
+        `version: ${PLUGIN_VERSION}`, `formatting: ${enabled}`, `verification: ${verifyEnabled}`,
         `considered: ${entry.considered}, formatted: ${entry.formatted}, skipped: ${entry.skipped}, failed: ${entry.failed}`,
         `verify: passed ${entry.verifyPassed}, failed ${entry.verifyFailed}, skipped ${entry.verifySkipped}`,
+        `required Reads pending: ${pendingReads}`,
+        entry.last ? `last format: ${entry.last.tool} ${entry.last.file} → ${entry.last.reason}${entry.last.oldTag && entry.last.newTag ? ` (tag ${entry.last.oldTag} → ${entry.last.newTag})` : ""}` : "last format: (nothing yet)",
+        entry.lastVerify ? `last verify: ${entry.lastVerify.tool} ${entry.lastVerify.file} → ${entry.lastVerify.skipped ? `skipped: ${entry.lastVerify.reason}` : `${entry.lastVerify.checker} ${entry.lastVerify.ok ? "passed" : `failed${typeof entry.lastVerify.exitCode === "number" ? ` (exit ${entry.lastVerify.exitCode})` : ""}`}`}` : "last verify: (nothing yet)",
       ];
-      if (entry.last) {
-        lines.push(
-          `last format: ${entry.last.tool} ${entry.last.file} → ${entry.last.reason}` +
-            (entry.last.oldTag && entry.last.newTag ? ` (tag ${entry.last.oldTag} → ${entry.last.newTag})` : ""),
-        );
-      } else {
-        lines.push("last format: (nothing yet)");
-      }
-      if (entry.lastVerify) {
-        lines.push(
-          `last verify: ${entry.lastVerify.tool} ${entry.lastVerify.file} → ${entry.lastVerify.skipped
-            ? `skipped: ${entry.lastVerify.reason}`
-            : `${entry.lastVerify.checker} ${entry.lastVerify.ok ? "passed" : `failed${typeof entry.lastVerify.exitCode === "number" ? ` (exit ${entry.lastVerify.exitCode})` : ""}`}`}`,
-        );
-      } else {
-        lines.push("last verify: (nothing yet)");
-      }
-      return {
-        content: [{ type: "text", text: lines.join("\n") }],
-        details: { enabled, verifyEnabled, stats: { ...entry } },
-      };
+      return { content: [{ type: "text", text: lines.join("\n") }], details: { version: PLUGIN_VERSION, enabled, verifyEnabled, pendingReads, stats: { ...entry } } };
     },
   });
 }
 
-/** 数行数（与 hashline 的 split_lines 语义一致：以 \n 计，末尾换行不算多一行）。 */
-function countLines(text) {
-  const source = typeof text === "string" ? text : "";
-  if (source === "") return 0;
-  const lf = source.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  let count = lf.split("\n").length;
-  if (lf.endsWith("\n")) count -= 1;
-  return count;
-}
-
-/* 便于测试直接引用；不影响运行期行为。 */
-export {
-  applyFormat,
-  applyVerify,
-  countLines,
-  isEnabled,
-  isVerifyEnabled,
-  projectDeclares,
-  replaceStaleTag,
-  resolvePath,
-  sessionKeyOf,
-  statsFor,
-};
+export { MAX_POSTPROCESS_MS, applyFormat, applyVerify, countLines, isEnabled, isVerifyEnabled, projectDeclares, replaceStaleTag, resolvePath, sessionKeyOf, snapshotOf, statsFor };

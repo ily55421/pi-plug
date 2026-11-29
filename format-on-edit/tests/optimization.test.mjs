@@ -6,7 +6,9 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import test from "node:test";
-import formatOnEdit from "../extension/index.mjs";
+import registerFormatOnEdit from "../extension/index.mjs";
+import { fakeExecution } from "./fake-execution.mjs";
+const formatOnEdit = (pi) => registerFormatOnEdit(pi, { execution: fakeExecution });
 import { planFormat, planVerify, tagOf } from "../extension/core.mjs";
 import { projectDeclares } from "../extension/project.mjs";
 
@@ -121,7 +123,7 @@ test("执行状态：缺失退出码不能谎报格式化或验证通过", async
   assert.equal(f.status().details.stats.verifyFailed, 1);
 });
 
-test("失败写盘：修复头部 tag 并报告当前 tag", async (t) => {
+test("失败写盘：丢弃临时副本中的部分结果，原源码保持不变", async (t) => {
   const f = fixture(t, undefined, (_command, args) => {
     fs.writeFileSync(args.at(-1), "package main\n// partial write\n");
     return { code: 1, stderr: "broken" };
@@ -130,9 +132,9 @@ test("失败写盘：修复头部 tag 并报告当前 tag", async (t) => {
   const oldTag = tagOf(fs.readFileSync(file));
   const result = await f.edit(file, { content: [{ type: "text", text: `[a.go#${oldTag}] edited` }] });
   const newTag = tagOf(fs.readFileSync(file));
-  assert.notEqual(newTag, oldTag);
+  assert.equal(newTag, oldTag);
   assert.match(text(result), new RegExp(`\\[a.go#${newTag}\\]`));
-  assert.match(text(result), /File changed before failure/);
+  assert.match(text(result), /skipped formatting/);
   assert.equal(f.status().details.stats.formatted, 0);
 });
 

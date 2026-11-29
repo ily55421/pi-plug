@@ -37,7 +37,9 @@ function runWithDefaults(fn) {
   return runWithSettings(undefined, fn);
 }
 
-import formatOnEdit from "../extension/index.mjs";
+import registerFormatOnEdit from "../extension/index.mjs";
+import { fakeExecution } from "./fake-execution.mjs";
+const formatOnEdit = (pi) => registerFormatOnEdit(pi, { execution: fakeExecution });
 import { tagOf } from "../extension/core.mjs";
 
 /**
@@ -111,16 +113,16 @@ function makeCtx({ cwd, sessionId = "s1" } = {}) {
 
 /* ------------------------------------------------------------ 注册面 */
 
-test("注册一个事件与一个只读工具", () => {
+test("注册三个事件与一个只读工具", () => {
   const pi = fakePi();
   formatOnEdit(pi);
-  assert.deepEqual([...pi.handlers.keys()].sort(), ["session_shutdown", "tool_result"]);
+  assert.deepEqual([...pi.handlers.keys()].sort(), ["session_shutdown", "tool_call", "tool_result"]);
   assert.deepEqual([...pi.tools.keys()], ["format_on_edit_status"]);
 });
 
 /* ------------------------------------------------------------ 宿主契约形状 */
 
-test("exec 走 pi 而不是 ctx，且把超时交给宿主 SIGTERM", async () => {
+test("注入执行适配器通过 pi 接收 8 秒格式化预算", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "foe-"));
     try {
@@ -134,7 +136,7 @@ test("exec 走 pi 而不是 ctx，且把超时交给宿主 SIGTERM", async () =>
         makeCtx({ cwd: dir }),
       );
       assert.equal(pi.execCalls.length, 1, "formatter 应通过 pi.exec 执行");
-      assert.equal(pi.execCalls[0].options?.timeout, 8000, "必须把 timeout 交给宿主，让宿主 SIGTERM 杀进程");
+      assert.equal(pi.execCalls[0].options?.timeout, 8000, "适配器应传递格式化预算；真实进程清理由 execution.test.mjs 验证");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

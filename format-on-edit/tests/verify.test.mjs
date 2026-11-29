@@ -13,7 +13,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import formatOnEdit from "../extension/index.mjs";
+import registerFormatOnEdit from "../extension/index.mjs";
+import { fakeExecution } from "./fake-execution.mjs";
+const formatOnEdit = (pi) => registerFormatOnEdit(pi, { execution: fakeExecution });
 import { PLUGIN_ID } from "../extension/settings.mjs";
 import { planVerify, verifyNotice } from "../extension/core.mjs";
 

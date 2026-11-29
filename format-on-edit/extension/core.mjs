@@ -214,7 +214,7 @@ function supportedExtensions() {
  * @returns {string} 追加到工具结果后面的说明
  */
 function formatNotice(input) {
-  const { filePath, oldTag, newTag, changedLines, formatterId } = input ?? {};
+  const { filePath, oldTag, newTag, changedLines, formatterId, requiresRead } = input ?? {};
   const lines = [
     "",
     "---",
@@ -233,9 +233,9 @@ function formatNotice(input) {
     lines.push(`Line count changed by ${sign}${changedLines}.`);
   }
 
-  lines.push(
-    `Use \`${newTag ?? "<unknown>"}\` as the tag in your next Edit for this path, re-read the file if you need exact line numbers.`,
-  );
+  lines.push(requiresRead
+    ? `Read ${filePath} successfully before the next Edit. The returned tag does not authorize previous line numbers.`
+    : `Use \`${newTag ?? "<unknown>"}\` as the tag in your next Edit for this path, re-read the file if you need exact line numbers.`);
   return lines.join("\n");
 }
 
