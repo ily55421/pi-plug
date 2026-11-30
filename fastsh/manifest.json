@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.fastsh",
   "name": "快速 Shell",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "常驻 POSIX 快速通道：轻量检查与管道优先，支持保序批量、执行状态和输出截断标记。",
   "i18n": {
     "en": {
@@ -41,7 +41,7 @@
             },
             "batchTimeoutMs": {
               "type": "number",
-              "description": "Total time budget for an ordered batch, 1000–90000 ms (default 90000)."
+              "description": "For commands[] only. Total time budget including working-directory resolution and waiting, in milliseconds (1000–90000, default 90000). Commands that have not started are skipped when the budget expires."
             },
             "cwd": {
               "type": "string",
@@ -51,8 +51,7 @@
               "type": "number",
               "description": "Per-command timeout in milliseconds (1000–600000, default 60000), subject to host and batch deadlines."
             }
-          },
-          "required": []
+          }
         }
       }
     ],
