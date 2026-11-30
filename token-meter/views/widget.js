@@ -1,124 +1,19 @@
-/*
- * Token 计量 —— 速度浮窗渲染层。
- *
- * 与 views/panel.js 同源：读 pluginBridge 的设置快照，渲染成一行大号速度。
- * 区别是这里只展示「最近一次回复」，不做列表，也不做任何交互（见 widget.css
- * 里关于拖动区域与 pointer-events 的说明）。
- */
-
+/* 最近一次完成回复的轻量浮窗；不消费指针事件，不把读数伪装成实时速度。 */
 (function () {
   "use strict";
-
   const bridge = window.pluginBridge || null;
-
-  /** 浮窗常驻可见，节奏比面板快一点，跟手即可。 */
-  const POLL_MS = 1000;
-  const POLL_HIDDEN_MS = 5000;
-  const KEY_SNAPSHOT = "meterSnapshot";
-  const KEY_APPEARANCE = "hostAppearance";
-
-  /**
-   * 本页面的内置版本号，必须与 manifest.json 的 version 一致。
-   *
-   * 与 panel.js 同一个理由：宿主覆盖安装时只重载插件进程，不销毁已有视图的
-   * webview，所以浮窗里也可能跑着安装前的旧页面。发现版本落后就 reload 一次；
-   * 守卫放在 sessionStorage，避免「磁盘页面比 manifest 旧」时无限刷新。
-   */
-  const VIEW_VERSION = "0.4.1";
-
-  function shouldReloadForVersion(snapshotVersion) {
-    if (!snapshotVersion || snapshotVersion === VIEW_VERSION) return false;
-    try {
-      const key = "tokenMeter.versionReload";
-      if (window.sessionStorage.getItem(key) === snapshotVersion) return false;
-      window.sessionStorage.setItem(key, snapshotVersion);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
+  const VIEW_VERSION = "0.6.0";
   const $ = (id) => document.getElementById(id);
-
-  let appearanceKey = null;
-  let renderKey = null;
   let timer = null;
+  let pending = false;
+  let stopped = false;
+  let appearance = null;
 
-  function speedText(value) {
-    const n = Number(value);
-    if (!Number.isFinite(n) || n <= 0) return null;
-    return String(Math.round(n));
-  }
-
-  function thousands(value) {
-    const n = Number(value);
-    if (!Number.isFinite(n)) return "—";
-    return Math.round(n).toLocaleString("en-US");
-  }
-
-  function formatDuration(ms) {
-    const n = Number(ms);
-    if (!Number.isFinite(n) || n <= 0) return null;
-    if (n < 1000) return Math.round(n) + "ms";
-    if (n < 60000) return (n / 1000).toFixed(1) + "s";
-    const totalSeconds = Math.round(n / 1000);
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    if (minutes < 60) return minutes + "分" + seconds + "秒";
-    return Math.floor(minutes / 60) + "小时" + (minutes % 60) + "分";
-  }
-
-  function setText(id, text) {
+  function text(id, value) {
     const el = $(id);
-    if (el && el.textContent !== text) el.textContent = text;
+    if (el.textContent !== value) el.textContent = value;
+    el.title = value;
   }
-
-  function applyAppearance(appearance) {
-    const base = appearance && appearance.base;
-    const resolved =
-      base === "light" || base === "dark"
-        ? base
-        : window.matchMedia("(prefers-color-scheme: light)").matches
-          ? "light"
-          : "dark";
-    if (document.documentElement.dataset.base !== resolved) {
-      document.documentElement.dataset.base = resolved;
-    }
-  }
-
-  function render(snapshot) {
-    const latest = snapshot && snapshot.latest;
-    const session = (snapshot && snapshot.session) || null;
-
-    if (!snapshot || !snapshot.ok || !latest) {
-      setText("value", "—");
-      $("approx").hidden = true;
-      setText("detail", "等待首次回复");
-      setText("total", "");
-      return;
-    }
-
-    const speed = speedText(latest.tokensPerSecond);
-    setText("value", speed === null ? "—" : speed);
-    $("approx").hidden = !latest.tokensPerSecondEstimated;
-
-    // 第二行：这次回复的输出与用时。
-    const bits = ["输出 " + (latest.outputEstimated ? "≈" : "") + thousands(latest.outputTokens) + " tok"];
-    const duration = formatDuration(latest.durationMs);
-    if (duration) bits.push("用时 " + duration);
-    setText("detail", bits.join(" · "));
-
-    // 第三行：本会话累计（面板里的完整数字在这里只留一行摘要）。
-    if (session) {
-      setText(
-        "total",
-        "会话 " + session.replies + " 条 · 累计 " + compact(session.totals.total) + " tok",
-      );
-    } else {
-      setText("total", "");
-    }
-  }
-
   function compact(value) {
     const n = Number(value);
     if (!Number.isFinite(n) || n <= 0) return "0";
@@ -127,69 +22,80 @@
     if (n >= 1e3) return (n / 1e3).toFixed(1) + "K";
     return String(Math.round(n));
   }
-
-  async function poll() {
-    if (!bridge || typeof bridge.invoke !== "function") {
-      setText("value", "—");
-      setText("detail", "pluginBridge 不可用");
-      return;
-    }
-    let settings;
+  function duration(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    if (n < 1000) return Math.round(n) + "ms";
+    if (n < 60000) return (n / 1000).toFixed(1) + "s";
+    const seconds = Math.round(n / 1000);
+    return Math.floor(seconds / 60) + "分" + (seconds % 60) + "秒";
+  }
+  function age(stamp) {
+    if (!(Number(stamp) > 0)) return "时间未知";
+    const seconds = Math.max(0, Math.floor((Date.now() - stamp) / 1000));
+    if (seconds < 60) return "刚刚";
+    if (seconds < 3600) return Math.floor(seconds / 60) + " 分钟前";
+    if (seconds < 86400) return Math.floor(seconds / 3600) + " 小时前";
+    return Math.floor(seconds / 86400) + " 天前";
+  }
+  function reset(message) {
+    text("value", "—");
+    $("approx").hidden = true;
+    text("stamp", "最近一次 · 非实时");
+    text("detail", message);
+    text("total", "");
+  }
+  function shouldReloadForVersion(version) {
+    if (!version || version === VIEW_VERSION) return false;
     try {
-      settings = await bridge.invoke("plugin.getSettings");
+      const key = "tokenMeter.widget.versionReload";
+      if (sessionStorage.getItem(key) === version) return false;
+      sessionStorage.setItem(key, version);
+      return true;
+    } catch { return false; }
+  }
+  function render(snapshot) {
+    const latest = snapshot && snapshot.ok && snapshot.latest;
+    if (!latest) {
+      const failed = snapshot && !snapshot.ok && !["NO_ACTIVE_SESSION", "NO_REPLIES"].includes(snapshot.reason);
+      reset(failed ? "读取失败，等待重试" : "等待首次回复");
+      return;
+    }
+    const speed = Number(latest.tokensPerSecond);
+    text("value", Number.isFinite(speed) && speed > 0 ? String(Math.round(speed)) : "—");
+    $("approx").hidden = !latest.tokensPerSecondEstimated;
+    text("stamp", "最近一次 · " + age(latest.createdMs));
+    const elapsed = duration(latest.durationMs);
+    text("detail", "输出 " + (latest.outputEstimated ? "≈" : "") + compact(latest.outputTokens) + " tok" + (elapsed ? " · " + elapsed : ""));
+    const session = snapshot.session;
+    text("total", session ? "会话 " + compact(session.replies) + " 条 · " + compact(session.totals && session.totals.total) + " tok" : "");
+  }
+  async function poll() {
+    if (pending || stopped) return;
+    if (!bridge || typeof bridge.invoke !== "function") { reset("pluginBridge 不可用"); return; }
+    pending = true;
+    try {
+      const settings = await bridge.invoke("plugin.getSettings");
+      if (stopped) return;
+      appearance.fallback(settings && settings.hostAppearance);
+      const snapshot = settings && settings.meterSnapshot;
+      if (shouldReloadForVersion(snapshot && snapshot.pluginVersion)) { window.location.reload(); return; }
+      render(snapshot);
     } catch {
-      setText("detail", "读取失败");
-      return;
-    }
-
-    const appearance = (settings && settings[KEY_APPEARANCE]) || null;
-    const key = appearance ? String(appearance.base || "") : "none";
-    if (key !== appearanceKey) {
-      appearanceKey = key;
-      applyAppearance(appearance);
-    }
-
-    // 版本自检：覆盖安装后浮窗可能还在跑旧页面，发现插件进程更新就 reload 一次。
-    if (shouldReloadForVersion(settings && settings[KEY_SNAPSHOT] && settings[KEY_SNAPSHOT].pluginVersion)) {
-      window.location.reload();
-      return;
-    }
-
-    const snapshot = settings && settings[KEY_SNAPSHOT];
-    const renderKeyNext = JSON.stringify([
-      snapshot ? snapshot.ok : null,
-      snapshot && snapshot.latest ? snapshot.latest.id : null,
-      snapshot && snapshot.latest ? snapshot.latest.tokensPerSecond : null,
-      snapshot && snapshot.latest ? snapshot.latest.tokensPerSecondEstimated : null,
-      snapshot && snapshot.session ? snapshot.session.replies : null,
-      snapshot && snapshot.session ? snapshot.session.totals.total : null,
-    ]);
-    if (renderKeyNext === renderKey) return;
-    renderKey = renderKeyNext;
-    render(snapshot);
+      if (!stopped) reset("读取失败，等待重试");
+    } finally { pending = false; }
   }
-
   function start() {
-    if (timer) window.clearInterval(timer);
-    timer = window.setInterval(() => void poll(), document.hidden ? POLL_HIDDEN_MS : POLL_MS);
+    if (timer) clearInterval(timer);
+    if (!stopped) timer = setInterval(() => void poll(), document.hidden ? 5000 : 1000);
   }
-
   function boot() {
-    applyAppearance(null);
-    if (bridge && typeof bridge.on === "function") {
-      bridge.on("appearance:changed", applyAppearance);
-    }
-    document.addEventListener("visibilitychange", () => {
-      start();
-      if (!document.hidden) void poll();
-    });
+    appearance = window.TokenMeterAppearance.start(bridge);
+    document.addEventListener("visibilitychange", () => { start(); if (!document.hidden) void poll(); });
+    window.addEventListener("pagehide", () => { stopped = true; clearInterval(timer); }, { once: true });
     void poll();
     start();
   }
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", boot);
-  } else {
-    boot();
-  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
 })();

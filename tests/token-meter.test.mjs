@@ -467,6 +467,32 @@ function installHost(dataPath) {
   return { writes, settings };
 }
 
+test("主题发布使用宿主正式接口，变量变动重发，失败后可重试", async () => {
+  const host = installHost(null);
+  let appearance = { base: "dark", locale: "zh-CN", pluginTheme: { id: "plugin:test:theme", base: "dark", css: ":root { --ds-accent: #abcdef; }" } };
+  global.pi.app = { async getAppearance() { return appearance; } };
+  await main.__test.publishAppearance("不存在的宿主路径");
+  assert.deepEqual(host.settings.hostAppearance, appearance);
+  await main.__test.publishAppearance("不存在的宿主路径");
+  assert.equal(host.writes.length, 1, "同一外观不重复写设置");
+  appearance = { ...appearance, pluginTheme: { ...appearance.pluginTheme, css: ":root { --ds-accent: #fedcba; }" } };
+  const save = global.pi.plugin.setSettings;
+  let failed = false;
+  global.pi.plugin.setSettings = async (patch) => { if (!failed) { failed = true; throw new Error("模拟写入失败"); } return save(patch); };
+  await main.__test.publishAppearance("不存在的宿主路径");
+  await main.__test.publishAppearance("不存在的宿主路径");
+  assert.equal(host.writes.length, 2, "外观不变也要重试上次失败的发布");
+  assert.equal(host.settings.hostAppearance.pluginTheme.css, appearance.pluginTheme.css);
+});
+
+test("旧宿主无外观接口时保留降级路径", async () => {
+  const host = installHost(null);
+  const root = makeHost({});
+  await main.__test.publishAppearance(root);
+  assert.equal(host.settings.hostAppearance.base, "system");
+  assert.equal(host.settings.hostAppearance.ok, false);
+});
+
 test("publishHistory 把聚合结果写进 meterHistory 设置", async () => {
   const root = makeHost({
     "a.jsonl": [assistantLine({ at: at(2026, 9, 21), model: "m1", output: 100, durationMs: 1000 })],
@@ -861,20 +887,15 @@ test("柱状图换粒度后仍受 MAX_CHART_DAYS 约束，且保留最近的桶"
   assert.equal(keys[keys.length - 1], result.months[0].key, "最后一根是最新的月份");
 });
 
-test("视图按周期取数：panel.js 读 periods 而非固定的 chart / models", () => {
-  // 视图是纯 DOM 脚本，这里用源码契约检查：切换周期必须改变柱状图与模型列表的取数来源。
-  assert.match(panelSource, /history\.periods/, "必须读聚合层发布的 periods");
-  assert.match(panelSource, /function periodData/, "必须有一个「取当前周期」的函数");
-  assert.match(panelSource, /periodData\(history\)/, "渲染时必须真的用它取数");
-  const chartFn = panelSource.match(/function renderChart[\s\S]*?\n  \}/);
-  assert.ok(chartFn, "必须能定位 renderChart");
-  assert.match(chartFn[0], /periodData\(/, "柱状图必须跟随周期");
-  const modelsFn = panelSource.match(/function renderModels[\s\S]*?\n  \}/);
-  assert.ok(modelsFn, "必须能定位 renderModels");
-  assert.match(modelsFn[0], /periodData\(/, "模型列表必须跟随周期");
-  // 兜底：拿不到 periods 时仍要能退回旧字段，避免旧插件进程配新页面时白屏。
-  assert.match(panelSource, /history\.models/, "必须有退回旧字段的兜底");
-  assert.match(panelSource, /is-current/, "柱子高亮应跟随当前周期");
+test("视图按周期取数：共享范围、桶映射与图表使用同一数据源", () => {
+  assert.match(panelSource, /state\.history\.periods\[state\.scope\]/);
+  assert.match(panelSource, /const pack = periodData\(\)/);
+  assert.match(panelSource, /function rebuildBuckets/);
+  assert.match(panelSource, /state\.bucketMap = map/);
+  assert.match(panelSource, /function activeBucket\(\)/);
+  assert.match(panelSource, /renderModels\(ok \? bucket : null\)/);
+  assert.match(panelSource, /state\.history\.chart/, "旧版日图字段仍可读取");
+  assert.match(panelSource, /is-current/);
 });
 
 test("跨天时即使总量未变也要重新发布（否则「今日」会一直显示昨天）", async () => {
@@ -978,38 +999,30 @@ test("桶明细标出哪个是当前周期", () => {
   }
 });
 
-test("视图：柱子可点击，且主数字 / 表格 / 模型列表都跟随选中桶", () => {
-  // 柱子必须是真的按钮（可点击、可聚焦），而不是只能看不能点的 div。
-  assert.match(panelSource, /createElement\("button"\)[\s\S]{0,400}chart-bar/, "柱子应渲染成 button");
-  assert.match(panelSource, /function selectBucket/, "必须有选中逻辑");
-  assert.match(panelSource, /addEventListener\("click", \(\) => selectBucket/, "柱子必须绑定点击");
-  assert.match(panelSource, /function activeBucket/, "必须有「当前展示的桶」解析函数");
-
-  // 四个主数字、明细表高亮、模型用量都要走 activeBucket，不能只让柱子自己变。
-  const tiles = panelSource.match(/function renderScopeTiles[\s\S]*?\n  \}/);
-  assert.ok(tiles, "必须能定位 renderScopeTiles");
-  assert.match(tiles[0], /activeBucket\(/, "主数字必须跟随选中桶");
-  const table = panelSource.match(/function renderBoardTable[\s\S]*?\n  \}/);
-  assert.ok(table, "必须能定位 renderBoardTable");
-  assert.match(table[0], /activeBucket\(/, "明细表高亮必须跟随选中桶");
-  const models = panelSource.match(/function renderModels[\s\S]*?\n  \}/);
-  assert.ok(models, "必须能定位 renderModels");
-  assert.match(models[0], /activeBucket\(/, "模型用量必须跟随选中桶");
-
-  // 切换周期要丢掉选中态：上一个周期选中的那天在另一个粒度下没有意义。
-  const seg = panelSource.match(/function renderSeg[\s\S]*?\n  \}/);
-  assert.ok(seg, "必须能定位 renderSeg");
-  assert.match(seg[0], /state\.selectedKey = null/, "换周期必须重置选中态");
+test("视图：原生柱子和日期按钮以事件委托联动共享范围", () => {
+  assert.match(panelSource, /make\("button", "chart-bar"\)/);
+  assert.match(panelSource, /make\("button", "period-button"\)/);
+  assert.match(panelSource, /if \(button\) selectBucket\(button\.dataset\.key\)/);
+  assert.match(panelSource, /if \(row\) selectBucket\(row\.dataset\.key\)/);
+  assert.match(panelSource, /const bucket = activeBucket\(\)/);
+  const select = panelSource.match(/function selectBucket[\s\S]*?\n  \}/)[0];
+  assert.match(select, /state\.selectedKey === key \? null : key/);
+  assert.match(select, /renderBoard\(\)/);
+  const scope = panelSource.match(/function setScope[\s\S]*?\n  \}/)[0];
+  assert.match(scope, /state\.selectedKey = null/);
+  assert.match(panelSource, /aria-pressed/, "原生按钮必须提供选中语义");
+  // 实际点击、键盘、指标和模型联动由 token-meter-ui.test.mjs 的真实 Chrome 验证。
 });
 
-test("视图：柱子是按钮，CSS 必须清掉按钮默认外观", () => {
-  const cssSource = fs.readFileSync(path.join(pluginRootDir, "views", "panel.css"), "utf8");
-  const barRule = cssSource.match(/\.chart-bar \{[\s\S]*?\n\}/);
-  assert.ok(barRule, "必须能定位 .chart-bar 规则");
-  assert.match(barRule[0], /background: none/, "必须清掉按钮背景");
-  assert.match(barRule[0], /border: none/, "必须清掉按钮边框");
-  assert.match(barRule[0], /padding: 0/, "必须清掉按钮内边距");
-  assert.match(barRule[0], /cursor: pointer/, "可点击要给出指针光标");
+test("视图：柱子无浏览器默认背景边框，列宽可收缩", () => {
+  const css = fs.readFileSync(path.join(pluginRootDir, "views", "panel.css"), "utf8");
+  const rule = css.match(/\.chart-bar\s*\{([^{}]*)\}/);
+  assert.ok(rule);
+  assert.match(rule[1], /border:\s*(?:0|none)/);
+  assert.match(rule[1], /min-width:\s*0/);
+  assert.match(css, /button\s*\{[^{}]*background:\s*transparent/);
+  assert.match(css, /grid-template-columns:\s*repeat\(var\(--bar-count[^;]*minmax\(0,\s*1fr\)/);
+  assert.match(css, /\[hidden\]\s*\{\s*display:\s*none\s*!important/);
 });
 
 test("CSS 括号配平：规则块未闭合会吞掉后面所有样式", () => {

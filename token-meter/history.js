@@ -33,11 +33,86 @@ const {
 } = require("./host-read");
 
 /** 缓存结构版本；形状一变就作废，避免读到旧结构的字段。 */
-const CACHE_VERSION = 3;
 /** 快照里最多带多少天明细（总量仍按全部天数精确计算）。 */
+const CACHE_VERSION = 4;
 const MAX_SNAPSHOT_DAYS = 120;
 /** 看板柱状图最多画多少天。 */
 const MAX_CHART_DAYS = 30;
+/** 活跃热力图最多画多少天（12 周，每天一格）。 */
+const HEATMAP_DAYS = 84;
+
+/** 压缩/特殊归类记录会被识别出来单独记账，绝不混进日活分布。 */
+function isCompactionRecord(parsed) {
+  if (!parsed || typeof parsed !== "object") return false;
+  if (parsed.type === "compaction") return true;
+  if (parsed.type !== "message" || parsed.role !== "assistant") return false;
+  const meta = parsed.meta;
+  if (!meta || typeof meta !== "object") return false;
+  if (meta.compaction === true) return true;
+  const usage = meta.usage;
+  if (usage && typeof usage === "object") {
+    const source = usage.source || usage.kind;
+    if (source === "compaction" || source === "summary") return true;
+  }
+  return false;
+}
+
+/** `2026-09-21` → UTC 毫秒；只用于日间隔计算，不用于显示。 */
+function dayKeyToUtcMs(key) {
+  const parts = String(key || "").split("-");
+  if (parts.length !== 3) return NaN;
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = Number(parts[2]);
+  if (![year, month, day].every(Number.isFinite)) return NaN;
+  return Date.UTC(year, month - 1, day);
+}
+
+/** 从排序后的日键列表算最长连续与「当前仍在进行」的连续活跃天数。 */
+function computeStreaks(dayKeys) {
+  const keys = Array.isArray(dayKeys) ? [...dayKeys].sort() : [];
+  if (!keys.length) return { streak: 0, currentStreak: 0 };
+  const DAY_MS = 86400000;
+  let streak = 1;
+  let run = 1;
+  for (let index = 1; index < keys.length; index += 1) {
+    const gap = (dayKeyToUtcMs(keys[index]) - dayKeyToUtcMs(keys[index - 1])) / DAY_MS;
+    if (gap === 1) {
+      run += 1;
+      if (run > streak) streak = run;
+    } else {
+      run = 1;
+    }
+  }
+  let currentStreak = 1;
+  for (let index = keys.length - 1; index > 0; index -= 1) {
+    const gap = (dayKeyToUtcMs(keys[index]) - dayKeyToUtcMs(keys[index - 1])) / DAY_MS;
+    if (gap !== 1) break;
+    currentStreak += 1;
+  }
+  return { streak, currentStreak };
+}
+
+/**
+ * 生成活跃热力图数据：从「今天」往前数 HEATMAP_DAYS 个本地日，
+ * 无记录的日子补零（视图直接渲染，不必自己填缺失日期）。
+ */
+function buildHeatmap(byDay, now, days = HEATMAP_DAYS) {
+  const out = [];
+  const anchor = Number.isFinite(now) ? new Date(now) : new Date();
+  if (Number.isNaN(anchor.getTime())) return out;
+  for (let offset = days - 1; offset >= 0; offset -= 1) {
+    const date = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() - offset);
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    const aggregate = byDay ? byDay[key] : null;
+    out.push({
+      key,
+      tokens: aggregate ? aggregate.tokens.total : 0,
+      replies: aggregate ? aggregate.replies : 0,
+    });
+  }
+  return out;
+}
 
 /**
  * 判定「速度样本可信」的最短用时。
@@ -260,7 +335,7 @@ function estimateOutput(blocks) {
  *     是子智能体唯一能拿到速度的方式。
  */
 function scanFileIntoDays(file, options = {}) {
-  const result = { ok: false, days: {}, records: 0, malformed: 0, bytes: 0, mtimeMs: null, error: null };
+  const result = { ok: false, days: {}, compaction: null, records: 0, malformed: 0, bytes: 0, mtimeMs: null, error: null };
   let text;
   try {
     const stat = statSync(file);
@@ -317,8 +392,29 @@ function scanFileIntoDays(file, options = {}) {
       result.malformed += 1;
       continue;
     }
-    if (!parsed || parsed.type !== "message" || parsed.role !== "assistant") continue;
+    if (!parsed) continue;
     const meta = parsed.meta;
+    // 压缩/摘要类记录单独记账：不进入日活分布（doc/usage-stats.md 的
+    // 「compaction 用量不进日桶」口径），也绝不虚构模型归属。
+    if (isCompactionRecord(parsed)) {
+      if (meta && meta.usage) {
+        const tokens = normalizeUsage(meta.usage);
+        if (!result.compaction) result.compaction = emptyAggregate();
+        result.compaction.replies += 1;
+        addTokens(result.compaction.tokens, tokens);
+        const createdMs = typeof parsed.createdAt === "string" ? Date.parse(parsed.createdAt) : NaN;
+        if (Number.isFinite(createdMs)) {
+          if (result.compaction.firstAt === null || createdMs < result.compaction.firstAt) {
+            result.compaction.firstAt = createdMs;
+          }
+          if (result.compaction.lastAt === null || createdMs > result.compaction.lastAt) {
+            result.compaction.lastAt = createdMs;
+          }
+        }
+      }
+      continue;
+    }
+    if (parsed.type !== "message" || parsed.role !== "assistant") continue;
     if (!meta || !meta.usage) continue;
 
     const createdMs = typeof parsed.createdAt === "string" ? Date.parse(parsed.createdAt) : NaN;
@@ -450,6 +546,7 @@ function aggregateHistory(hostRoot, options = {}) {
       size: entry.size,
       mtimeMs: entry.mtimeMs,
       days: scan.days,
+      compaction: scan.compaction,
       records: scan.records,
       malformed: scan.malformed,
     };
@@ -474,12 +571,24 @@ function aggregateHistory(hostRoot, options = {}) {
   }
 
   const dayKeys = Object.keys(byDay).sort();
+  // 压缩/特殊归类：汇总所有文件的 compaction 桶（不进入 byDay）。
+  const compactionTotal = emptyAggregate();
+  for (const entry of Object.values(nextCache.files)) {
+    if (entry.compaction) mergeAggregate(compactionTotal, entry.compaction);
+  }
   if (!dayKeys.length) {
     // 一条记录都没有：照样给出完整形状（含空的 periods），视图不必为「没有 periods」写特例。
     result.ok = true;
     result.totals = summarizeAggregate(emptyAggregate(), 0);
+    result.totals.tokens.dayTotal = 0;
+    result.totals.tokens.compaction = 0;
     result.periods = buildPeriods({ byDay: {}, byMonth: {}, byYear: {}, dayKeys: [], now });
     result.chart = result.periods.day.chart;
+    result.compaction = summarizeAggregate(emptyAggregate(), 0);
+    result.activeDays = 0;
+    result.streak = 0;
+    result.currentStreak = 0;
+    result.heatmap = buildHeatmap({}, now);
     return result;
   }
 
@@ -499,6 +608,17 @@ function aggregateHistory(hostRoot, options = {}) {
   }
 
   result.totals = summarizeAggregate(overall, dayKeys.length);
+  // 统计口径（doc/usage-stats.md）：累计总量含压缩/特殊归类，日活分布不含。
+  // 页面明示「累计/窗口」差异，而不是把压缩 token 摊进某一天。
+  result.totals.tokens.dayTotal = result.totals.tokens.total;
+  result.totals.tokens.compaction = compactionTotal.tokens.total;
+  result.totals.tokens.total = result.totals.tokens.dayTotal + compactionTotal.tokens.total;
+  result.compaction = summarizeAggregate(compactionTotal, 0);
+  result.activeDays = dayKeys.length;
+  const streaks = computeStreaks(dayKeys);
+  result.streak = streaks.streak;
+  result.currentStreak = streaks.currentStreak;
+  result.heatmap = buildHeatmap(byDay, now);
   result.years = Object.keys(byYear)
     .sort()
     .reverse()
@@ -733,4 +853,8 @@ module.exports = {
   summarizeAggregate,
   summarizeModels,
   writeCache,
+  HEATMAP_DAYS,
+  buildHeatmap,
+  computeStreaks,
+  isCompactionRecord,
 };

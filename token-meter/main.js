@@ -146,14 +146,21 @@ function readAppearance(hostRoot) {
 }
 
 async function publishAppearance(hostRoot) {
-  const appearance = readAppearance(hostRoot);
-  const key = `${appearance.base}|${appearance.locale}|${appearance.ok}`;
+  let appearance;
+  try {
+    appearance = await pi.app.getAppearance();
+    if (!appearance || !["light", "dark", "system"].includes(appearance.base)) throw new Error("INVALID_APPEARANCE");
+  } catch {
+    // 兼容旧宿主；新宿主由正式接口解析自定义主题，不再误判为 system。
+    appearance = readAppearance(hostRoot);
+  }
+  const key = JSON.stringify(appearance);
   if (key === cache.appearanceKey) return;
   cache.appearanceKey = key;
   try {
     await pi.plugin.setSettings({ [KEY_APPEARANCE]: appearance });
   } catch {
-    // 发布失败只影响配色跟随，下次轮询会重试。
+    cache.appearanceKey = null; // 发布失败必须允许下一轮重试。
   }
 }
 
@@ -491,6 +498,7 @@ module.exports = {
     incrementalScan,
     publishSnapshot,
     publishHistory,
+    publishAppearance,
     readAppearance,
     resolveHostRoot,
     speedSentence,
