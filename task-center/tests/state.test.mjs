@@ -423,9 +423,10 @@ test("工具注册直接复用manifest，卸载清理", async () => {
   try {
     await f.api.onLoad();
     const manifest = require("./manifest.json");
-    assert.equal(manifest.version, "0.4.1");
-    assert.deepEqual(copy(manifest.permissions), ["ui.view", "agent.tool.register", "agent.prompt.inject", "agent.extension"]);
-    assert.deepEqual(manifest.contributes.commands.map((command) => command.id), ["taskCenter.open", "taskCenter.purgeArchived"]);
+    assert.equal(manifest.version, "0.5.0");
+    assert.deepEqual(copy(manifest.permissions), ["ui.view", "agent.tool.register", "agent.prompt.inject", "agent.extension", "composer.transform", "ui.panel"]);
+    assert.deepEqual(manifest.contributes.commands.map((command) => command.id), ["taskCenter.open", "taskCenter.purgeArchived", "taskCenter.workflow.open"]);
+    assert.deepEqual([...f.commands.keys()], ["taskCenter.open", "taskCenter.purgeArchived", "taskCenter.workflow.open"]);
     assert.deepEqual(copy(manifest.contributes.agentTools[2].schema.properties.action.enum), ["list"]);
     assert.deepEqual(f.tools.get("todo_write").schema, manifest.contributes.agentTools[0].schema);
     assert.deepEqual(f.tools.get("todo_read").planSafeActions, ["read"]);

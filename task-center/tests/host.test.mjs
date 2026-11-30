@@ -66,12 +66,15 @@ test("实际宿主进程：加载、会话隔离、快照、损坏数据、取�
     await tool("todo_write", { todos: [task("B任务")] }, "B");
     assert.equal((await tool("todo_read", {})).todos[0].content, "A任务");
     active = "B";
-    // 真实宿主插件进程没有 session.getActive，面板身份由 bridge 的 session.getActive 提供。
+    // 0.23.0 安装版插件进程提供 session.getActive；旧源码宿主没有，此时依赖 bridge 传入的 sessionId。
     const panel = await request({ t: "call", method: "panel.invoke", payload: { channel: "taskCenter.snapshot", payload: { sessionId: "B" } } });
     assert.equal(panel.todos[0].content, "B任务");
     assert.ok(panel.capacity.usedBytes > 0);
+    // 无可见会话且未提供身份：两类宿主都必须明确返回 NO_ACTIVE_SESSION。
+    active = null;
     const anonymous = await request({ t: "call", method: "panel.invoke", payload: { channel: "taskCenter.snapshot", payload: {} } });
     assert.equal(anonymous.code, "NO_ACTIVE_SESSION");
+    active = "B";
     const conflict = await tool("todo_write", { todos: [], expectedRevision: 0 }); assert.equal(conflict.code, "REVISION_CONFLICT");
     await writeFile(file, "{broken");
     assert.equal((await tool("todo_read", {})).code, "STATE_CORRUPT");

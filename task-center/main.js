@@ -1,14 +1,27 @@
 "use strict";
 
 const { randomUUID } = require("node:crypto");
+const { AsyncResource } = require("node:async_hooks");
 const state = require("./state.cjs");
 const storage = require("./storage.cjs");
 const manifest = require("./manifest.json");
+
+// 工作流按需加载，配置损坏不会阻止原有任务工具启动。
+let workflowController = null;
+function workflow() {
+  if (!workflowController) workflowController = require("./workflow/controller.cjs").createController({ dataPath, ui: () => pi.ui });
+  return workflowController;
+}
 
 // Different sessions share one index, so read/modify/write operations are serialized in-process.
 let writes = Promise.resolve();
 let dataDirectory = null;
 const SETTINGS_DEFAULTS = Object.fromEntries(manifest.contributes.settings.map((setting) => [setting.key, setting.default]));
+
+// 宿主会拒绝已取消工具调用发起的后续 API 调用；补偿回滚必须在调用上下文之外执行，
+// 否则取消后索引无法恢复。该资源在模块加载时创建，不属于任何工具调用。
+const detached = new AsyncResource("task-center.rollback");
+const outsideInvocation = (run) => detached.runInAsyncScope(run);
 
 function cancelled(ctx) {
   if (ctx?.signal?.aborted) state.fail("ABORTED", "调用已取消，未保存任务清单。");
@@ -144,7 +157,7 @@ async function commit(directory, settings, store, sessionId, session, previous, 
         } catch { needsIndexRollback = true; }
       }
       if (needsIndexRollback) {
-        try { await pi.plugin.setSettings({ [state.KEY]: store }); }
+        try { await outsideInvocation(() => pi.plugin.setSettings({ [state.KEY]: store })); }
         catch (failure) { rollbackError = failure; }
       }
     }
@@ -321,6 +334,7 @@ async function identityOf(payload) {
 
 async function onPanelInvoke(channel, payload) {
   try {
+    if (typeof channel === "string" && channel.startsWith("taskCenter.workflow.")) return await workflow().invoke(channel, payload);
     if (channel !== "taskCenter.snapshot") state.fail("UNKNOWN_CHANNEL", "不支持的任务中心接口。");
     if (payload !== undefined && !state.record(payload)) state.fail("INVALID_ARGUMENT", "快照参数必须为对象。");
     const { id: sessionId, fromHost } = await identityOf(payload);
@@ -355,6 +369,14 @@ async function runArchivePurgeCommand() {
   return result;
 }
 
+async function onComposerTransform(request) {
+  return workflow().onComposerTransform(request);
+}
+async function runWorkflowOpenCommand() {
+  try { await pi.ui.revealView({ viewId: "workflows" }); }
+  catch (error) { await pi.ui.showToast(error.message, "error"); }
+}
+
 async function onLoad() {
   for (const descriptor of manifest.contributes.agentTools) {
     await pi.agent.registerTool({ ...descriptor, execute: handlers[descriptor.name] });
@@ -365,6 +387,7 @@ async function onLoad() {
   const commandRunners = {
     "taskCenter.open": runOpenCommand,
     "taskCenter.purgeArchived": runArchivePurgeCommand,
+    "taskCenter.workflow.open": runWorkflowOpenCommand,
   };
   for (const descriptor of manifest.contributes.commands) {
     const run = commandRunners[descriptor.id];
@@ -373,12 +396,13 @@ async function onLoad() {
 }
 async function onUnload() {
   await writes;
+  if (workflowController) await workflowController.settled();
   await Promise.allSettled([
     ...manifest.contributes.agentTools.map((tool) => pi.agent.unregisterTool(tool.name)),
     ...manifest.contributes.commands.map((command) => pi.commands.unregister(command.id)),
   ]);
 }
 module.exports = {
-  onLoad, onUnload, onPanelInvoke,
+  onLoad, onUnload, onPanelInvoke, onComposerTransform,
   __test: { ...state, storage, executeTodoRead, executeTodoWrite, executeTodoHistory, executeArchivePurgeCommand, retentionLimit },
 };

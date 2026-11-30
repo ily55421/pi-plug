@@ -1,12 +1,13 @@
 {
   "name": "local-task-center",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "private": true,
   "type": "commonjs",
   "scripts": {
-    "test": "node --test tests/state.test.mjs tests/storage.test.mjs tests/guard.test.mjs tests/panel.test.mjs",
-    "test:host": "node --test tests/host.test.mjs",
-    "test:all": "node --test tests/*.test.mjs",
-    "check": "node --check main.js && node --check state.cjs && node --check storage.cjs && node --check extension/core.mjs && node --check extension/index.mjs && node --check renderer/panel.js"
+    "test": "node --test tests/state.test.mjs tests/storage.test.mjs tests/guard.test.mjs tests/panel.test.mjs tests/workflow.test.mjs tests/workflow-storage.test.mjs tests/workflow-controller.test.mjs tests/workflow-picker.test.mjs",
+    "test:ui": "node --test --test-concurrency=1 tests/workflow-ui.test.mjs tests/picker-ui.test.mjs",
+    "test:host": "node --test --test-concurrency=1 tests/host.test.mjs tests/host-workflow.test.mjs",
+    "test:all": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "check": "node --check main.js && node --check state.cjs && node --check storage.cjs && node --check extension/core.mjs && node --check extension/index.mjs && node --check renderer/panel.js && node --check renderer/workflow.js && node --check renderer/picker.js && node --check workflow/presets.cjs && node --check workflow/blocks.cjs && node --check workflow/core.cjs && node --check workflow/store.cjs && node --check workflow/picker.cjs && node --check workflow/controller.cjs"
   }
 }

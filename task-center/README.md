@@ -1,6 +1,6 @@
 # 任务中心（local.task-center）
 
-版本 **0.4.1**，要求 **PI-Desktop 0.23.0 或更新版本**。提供按会话隔离的任务清单、右侧进度视图，以及有界的无进展提醒。
+版本 **0.5.0**，要求 **PI-Desktop 0.23.0 或更新版本**。提供按会话隔离的任务清单、右侧进度视图、有界的无进展提醒，以及独立的工作流预设与快捷消息草稿转换。
 
 ## 工具与面板
 
@@ -75,6 +75,24 @@
 
 设置：`guardEnabled` 默认 true；`maxNudges` 为每计划实际提醒上限，默认 10（1–50）；`stallLimit` 为连续无进展结束次数上限，默认 3（1–10），第 N 次即命中；`maxStoredSessions` 为保留的最近会话数，默认 100（1–1000）。守卫计数保存在 Runner 内存，重载插件或关闭会话会重置；超过 30 分钟没有活动、且不在运行、没有待投递提醒的会话状态会被回收，最多同时保留 100 个会话状态（当前会话始终保留）。
 
+## 工作流与快捷消息
+
+工作流独立于任务清单：配置损坏或关闭不会影响 `todo_*` 工具。所有转换都只作用于宿主传入的当前草稿，不发送消息、不调用模型；宿主负责撤销。
+
+| 转换（manifest id） | 行为 |
+|---|---|
+| `workflowAnalyze` / `workflowImplement` / `workflowFix` / `workflowReview` | 追加对应预设块；已有工作流块时替换，重复选择同一预设不变。 |
+| `workflowSnippet` | 打开快捷消息选择面板，选择后追加该消息块；同一消息不重复插入。取消、关闭面板或 100 秒内未选择时草稿不变。 |
+| `workflowClear` / `workflowClearSnippets` | 移除全部工作流块或快捷消息块，其余文字逐字保留。不读取配置，配置损坏或关闭时也可用。 |
+
+插件文本块带首尾标记与内容摘要（`<!-- task-center:workflow:v1:<id>:<hash>:<sep> -->`）。只识别代码围栏之外、行首的完整块。块被手工修改、标记损坏或边界重叠时拒绝转换，原文不变（`WORKFLOW_BLOCK_EDITED` / `WORKFLOW_BLOCK_INVALID`）。草稿存在未闭合代码围栏时拒绝新增（`WORKFLOW_OPEN_FENCE`）。转换前后均不超过 100000 字符。
+
+**选择面板**：宿主没有原生选择列表 API，因此 `workflowSnippet` 用 `pi.ui.openPanel` 打开 `renderer/picker.html`，转换调用在插件进程中挂起，直到面板回传结果。面板通过 `taskCenter.workflow.picker.pending` 读取一次性令牌和候选快照，`choose` 只接受令牌与消息 id，正文始终取自插件侧快照。新的转换请求会结束旧请求；已打开的面板被宿主聚焦而不重载，因此面板在聚焦、可见时以及每 3 秒重新读取待选请求。用户直接关闭窗口时，面板在 `pagehide` 中同步发送取消。挂起上限 100 秒，低于宿主 110 秒的转换预算。插件卸载时挂起请求按取消结束。选择期间配置版本变化时拒绝插入（`WORKFLOW_REVISION_CONFLICT`），需重新选择。
+
+**管理视图**：右侧「工作流」视图（命令 `taskCenter.workflow.open`）编辑开关与快捷消息（最多 20 条；标题 1–24、正文 1–500 个 UTF-16 码元；不能包含保留标记），支持新增、编辑、删除、排序和预设预览。保存携带 `expectedRevision`；冲突或失败时保留本地编辑。
+
+配置保存在 `<插件私有目录>/workflow.json`（不超过 64 KiB），用「临时文件 + `rename`」原子替换；JSON 损坏、格式不符或为符号链接时显式报错且不覆盖原文件。
+
 ## 数据、升级和错误
 
 `settings.json` 只保存插件设置和轻量索引，每个会话的清单单独成文件：
@@ -119,7 +137,9 @@
 | `REVISION_CONFLICT` | 旧版本提交，先读取合并。 |
 | `STATE_TOO_LARGE` | 单个会话超过 2 MiB、总预算超过 8 MiB 或索引达到 1000 条，拒绝继续扩大；用 `todo_history` 查看后手动运行 `taskCenter.purgeArchived`。 |
 
-权限为 `ui.view`、`agent.tool.register`、`agent.prompt.inject`、`agent.extension`，没有新增权限。不联网，不执行命令，不碰剪贴板或凭据。私有文件没有宿主级跨进程事务；串行队列与「先写会话文件、再提交索引、失败即回滚」保护的是本插件进程中的写入，手工外部修改设置不属于并发编辑接口。
+权限为 `ui.view`、`agent.tool.register`、`agent.prompt.inject`、`agent.extension`，0.5.0 新增 `composer.transform`（草稿转换）与 `ui.panel`（快捷消息选择面板）。升级时宿主会要求重新授权新增权限。不联网，不执行命令，不碰剪贴板或凭据。私有文件没有宿主级跨进程事务；串行队列与「先写会话文件、再提交索引、失败即回滚」保护的是本插件进程中的写入，手工外部修改设置不属于并发编辑接口。
+
+**取消时的回滚**：0.23.0 宿主会拒绝已取消工具调用之后发起的宿主 API 调用。0.5.0 起，索引补偿回滚在调用上下文之外执行，取消后能恢复索引并返回 `ABORTED`；此前版本在该情况下会返回 `STORAGE_ROLLBACK_FAILED`。
 
 ## 检查与打包
 
@@ -128,19 +148,25 @@
 ```powershell
 $env:TEMP = $env:PI_SCRATCH_DIR
 $env:TMP = $env:PI_SCRATCH_DIR
-npm --prefix .\task-center test        # 状态、存储、守卫、面板单元测试
+npm --prefix .\task-center test        # 状态、存储、守卫、面板、工作流与选择器单元测试
 npm --prefix .\task-center run check   # node --check 全部入口
-npm --prefix .\task-center run test:all  # 单元测试 + 宿主集成测试
+npm --prefix .\task-center run test:all  # 全部测试串行运行（含浏览器与宿主集成测试）
+```
+
+浏览器回归使用已安装的 Chrome/Edge（或 `CHROME_PATH`）以 headless 方式加载真实页面，桥接为合成夹具；profile、截图与结果只写入 `PI_SCRATCH_DIR`：
+
+```powershell
+npm --prefix .\task-center run test:ui   # workflow.html 8 个场景 + picker.html 9 个场景
 ```
 
 宿主进程 IPC 集成测试单独一条命令，避免默认 `npm test` 静默跳过：
 
 ```powershell
-$env:PI_PLUGIN_HOST_ENTRY = 'E:\code\ai-platform-amd64\PI-Desktop\apps\desktop\electron\main\plugin-host-process.mjs'
+$env:PI_PLUGIN_HOST_ENTRY = '<插件宿主进程入口>'
 npm --prefix .\task-center run test:host
 ```
 
-该测试运行真实插件宿主进程（`plugin-host-process.mjs`），宿主 API 由隔离夹具模拟；覆盖加载、会话隔离、快照、损坏数据、取消时文件与索引回滚和卸载。它不代表运行中应用的权限、真实 Agent 生命周期及窗口事件均已端到端验证。
+`host.test.mjs` 覆盖加载、会话隔离、快照、损坏数据、取消时文件与索引回滚和卸载；`host-workflow.test.mjs` 覆盖 Composer 转换按 manifest id 调用、快捷消息面板往返（选择、伪造令牌、取消、卸载）、配置读写与冲突。后者需要支持 `composer.transform` 的宿主进程，否则显式跳过。源码仓库 `apps/desktop/electron/main/plugin-host-process.mjs` 目前不含该方法；可从已安装 0.23.0 的 `resources/app.asar` 只读提取 `out/main/plugin-host-process.js`，另存为 `.mjs` 后放到 scratch 使用。宿主 API 由隔离夹具模拟，不代表运行中应用的权限授予、真实 Electron 窗口和 Composer 撤销已端到端验证。
 
 然后执行 `PluginCheck` 和 `PluginPack`。结构校验通过不等于运行权限已授权。`.piplug` 必须由 `PluginPack` 产生，不使用普通 ZIP 工具。
 
@@ -148,11 +174,16 @@ npm --prefix .\task-center run test:host
 
 | 文件 | 职责 |
 |---|---|
-| `manifest.json` | 身份、权限、唯一工具 schema、视图和设置声明 |
+| `manifest.json` | 身份、权限、唯一工具 schema、视图、Composer 转换、选择面板和设置声明 |
 | `main.js` | 工具、串行保存、迁移与归档、版本冲突及只读快照接口 |
 | `state.cjs` | 共享数据契约：校验、统计与快照 |
 | `storage.cjs` | 私有文件布局、指纹缓存、原子写、保留与容量 |
 | `extension/core.mjs` / `extension/index.mjs` | 守卫纯逻辑及生命周期接线、守卫状态回收 |
-| `renderer/index.html` / `renderer/panel.js` | 面板样式与串行刷新 |
-| `tests/` | 状态、存储、守卫、面板与宿主 IPC 测试 |
+| `renderer/index.html` / `renderer/panel.js` | 任务面板样式与串行刷新 |
+| `renderer/workflow.html` / `renderer/workflow.js` | 工作流视图：快捷消息管理、预设预览 |
+| `renderer/picker.html` / `renderer/picker.js` | 快捷消息选择面板（`ui.panel`），只回传令牌与消息 id |
+| `workflow/presets.cjs` / `blocks.cjs` / `core.cjs` | 预设文本、标记块扫描、草稿替换去重与清除 |
+| `workflow/store.cjs` | `workflow.json` 原子保存、版本冲突与损坏检测 |
+| `workflow/picker.cjs` / `controller.cjs` | 挂起选择与令牌、转换 id 映射与面板接口路由 |
+| `tests/` | 状态、存储、守卫、面板、工作流、选择器、Chromium 页面与宿主 IPC 测试 |
 | `skills/todo-recheck.md` | Agent 清单维护与收尾复查规范 |
