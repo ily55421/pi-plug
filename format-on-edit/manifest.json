@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.format-on-edit",
   "name": "编辑后格式化",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Edit / Write 成功后可独立运行格式化与验证，默认均关闭。格式化使用 stdin/stdout 生成候选内容，经 Windows 排他写句柄比较原字节后提交；同步 JSON/details 中的最终 tag，内容变化后要求成功 Read 再 Edit。验证失败直接写进工具结果，保留原编辑状态。只申请 agent.extension。",
   "i18n": {
     "en": {

@@ -1,5 +1,22 @@
 # Format on Edit 升级记录
 
+## v0.4.2
+
+本版本在保持编辑保护行为不变的前提下，减少验证路径的源码读取，并将测试临时文件限制在项目或 PI scratch 内。
+
+### 优化
+
+- checker 启动前使用高精度 `dev/inode/size/mtimeNs/ctimeNs` 身份快照，不再先完整读取、计算 tag 和行数。若运行环境不提供纳秒时间字段，则回退完整快照。
+- checker 结束后仍完整读取最终目标，刷新 tag/行数并检测验证器修改；身份签名变化继续要求成功 `Read` 后才能再次 `Edit`。
+- 测试夹具统一写入 `$PI_SCRATCH_DIR/format-on-edit-tests/`；未设置环境变量时使用仓库 `Temp/tests/format-on-edit/`，不再写入系统临时目录。
+- 格式化与验证保持串行；不引入常驻 worker、不削弱 CAS/路径保护或重读栅栏。
+
+### 安装
+
+导入 `dist/local.format-on-edit-0.4.2.piplug` 更新同 ID 插件，再调用 `format_on_edit_status` 确认 `version: 0.4.2`。本次仅生成安装包，不自动安装或更改设置。
+
+---
+
 ## v0.4.1
 
 插件 ID、最低宿主版本与权限不变：`local.format-on-edit`、`>=0.15.1-beta.7`、`agent.extension`。这是针对 v0.4.0 已复现编辑安全问题的修复版本。

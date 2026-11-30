@@ -47,15 +47,35 @@ function countLines(text) {
   return lf.split("\n").length - (lf.endsWith("\n") ? 1 : 0);
 }
 
+function snapshotSignature(info) {
+  const mtime = typeof info.mtimeNs === "bigint" ? info.mtimeNs : info.mtimeMs;
+  const ctime = typeof info.ctimeNs === "bigint" ? info.ctimeNs : info.ctimeMs;
+  return `${info.dev}:${info.ino}:${info.size}:${mtime}:${ctime}`;
+}
+
 async function snapshotOf(path, signal) {
   try {
-    const info = await stat(path);
+    const info = await stat(path, { bigint: true });
     if (!info.isFile()) return { tag: null, reason: "not a regular file" };
-    const signature = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
-    if (info.size > MAX_FORMAT_BYTES) return { tag: null, size: info.size, signature, reason: "file too large" };
+    const signature = snapshotSignature(info);
+    if (info.size > BigInt(MAX_FORMAT_BYTES)) return { tag: null, size: Number(info.size), signature, reason: "file too large" };
     const bytes = await readFile(path, { signal });
     if (bytes.length > MAX_FORMAT_BYTES) return { tag: null, size: bytes.length, reason: "file too large" };
     return { bytes, size: bytes.length, tag: tagOf(bytes), lines: countLines(bytes.toString("utf8")), signature };
+  } catch (error) {
+    return { tag: null, reason: `cannot read: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+/** 高精度身份快照避免 checker 前的完整读取；时间精度不足时退回完整快照。 */
+async function identitySnapshot(path, signal) {
+  try {
+    const info = await stat(path, { bigint: true });
+    if (!info.isFile()) return { tag: null, reason: "not a regular file" };
+    const signature = snapshotSignature(info);
+    if (info.size > BigInt(MAX_FORMAT_BYTES)) return { tag: null, size: Number(info.size), signature, reason: "file too large" };
+    if (typeof info.mtimeNs !== "bigint" || typeof info.ctimeNs !== "bigint") return snapshotOf(path, signal);
+    return { tag: null, size: Number(info.size), signature, identityOnly: true };
   } catch (error) {
     return { tag: null, reason: `cannot read: ${error instanceof Error ? error.message : String(error)}` };
   }
@@ -150,7 +170,7 @@ async function applyVerify(pi, event, ctx, entry, _content, settings = readPlugi
     entry.lastVerify = { tool: event.toolName, file: path, reason: "no tsconfig.json in project", skipped: true };
     return { notice: verifyNotice({ filePath: path, skippedReason: entry.lastVerify.reason }) };
   }
-  const before = await snapshotOf(absolutePath, control.signal);
+  const before = await identitySnapshot(absolutePath, control.signal);
   let result;
   let output = "";
   try {
@@ -313,4 +333,4 @@ export default function formatOnEdit(pi, options = {}) {
   });
 }
 
-export { MAX_POSTPROCESS_MS, applyFormat, applyVerify, countLines, isEnabled, isVerifyEnabled, projectDeclares, replaceStaleTag, resolvePath, sessionKeyOf, snapshotOf, statsFor };
+export { MAX_POSTPROCESS_MS, applyFormat, applyVerify, countLines, identitySnapshot, isEnabled, isVerifyEnabled, projectDeclares, replaceStaleTag, resolvePath, sessionKeyOf, snapshotOf, statsFor };

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import test from "node:test";
-import { tmpdir } from "node:os";
+import { tempDirSync, testTempRoot } from "./temp.mjs";
 import { join } from "node:path";
 
 const PLUGIN_DATA_DIR = "local.format-on-edit";
@@ -11,7 +11,7 @@ const PLUGIN_DATA_DIR = "local.format-on-edit";
  * values 为 undefined 表示「不写 settings.json」，插件走 manifest 默认值。
  */
 async function runWithSettings(values, fn) {
-  const dir = mkdtempSync(join(tmpdir(), "plg-data-"));
+  const dir = tempDirSync("plg-data-");
   const previous = process.env.PI_DESKTOP_DATA_DIR;
   process.env.PI_DESKTOP_DATA_DIR = dir;
   if (values !== undefined) {
@@ -124,7 +124,7 @@ test("注册三个事件与一个只读工具", () => {
 
 test("注入执行适配器通过 pi 接收 8 秒格式化预算", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       const file = join(dir, "a.go");
       writeFileSync(file, "package main\n\n\nfunc main(){}\n", "utf8");
@@ -145,7 +145,7 @@ test("注入执行适配器通过 pi 接收 8 秒格式化预算", async () => {
 
 test("格式化成功后把结果里残留的旧 tag 替换为新 tag", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       const file = join(dir, "a.go");
       writeFileSync(file, "package main\n\n\nfunc main(){}\n", "utf8");
@@ -179,7 +179,7 @@ test("格式化成功后把结果里残留的旧 tag 替换为新 tag", async ()
 
 test("默认关闭：即使写文件也不动工具结果", async () => {
   await runWithDefaults(async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       const file = join(dir, "a.go");
       writeFileSync(file, "package main\n\n\nfunc main(){}\n", "utf8");
@@ -201,7 +201,7 @@ test("默认关闭：即使写文件也不动工具结果", async () => {
 test("设置为 false 或非布尔值时也不生效", async () => {
   for (const values of [{}, { formatOnEdit: false }, { formatOnEdit: "yes" }]) {
     await runWithSettings(values, async () => {
-      const dir = mkdtempSync(join(tmpdir(), "foe-"));
+      const dir = tempDirSync("foe-");
       try {
         const file = join(dir, "a.go");
         writeFileSync(file, "x\n\n\ny\n", "utf8");
@@ -224,7 +224,7 @@ test("设置为 false 或非布尔值时也不生效", async () => {
 
 test("开启后：真实格式化并把新 tag 回传（tag 必须变）", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       const file = join(dir, "a.go");
       writeFileSync(file, "package main\n\n\nfunc main(){}\n", "utf8");
@@ -258,7 +258,7 @@ test("开启后：真实格式化并把新 tag 回传（tag 必须变）", async
 
 test("内容未变化时仍回传当前 tag", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       const file = join(dir, "a.go");
       writeFileSync(file, "package main\nfunc main(){}\n", "utf8");
@@ -281,7 +281,7 @@ test("内容未变化时仍回传当前 tag", async () => {
 
 test("行数变化会被写进结果", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       const file = join(dir, "a.go");
       writeFileSync(file, "a\n\n\n\nb\n", "utf8");
@@ -303,7 +303,7 @@ test("行数变化会被写进结果", async () => {
 
 test("工具调用失败 → 不格式化", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       const file = join(dir, "a.go");
       writeFileSync(file, "x\n\n\ny\n", "utf8");
@@ -324,7 +324,7 @@ test("工具调用失败 → 不格式化", async () => {
 
 test("非写文件工具 → 完全不动", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       const pi = fakePi();
       formatOnEdit(pi);
@@ -342,7 +342,7 @@ test("非写文件工具 → 完全不动", async () => {
 
 test("无 formatter 的扩展名 → 不动", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       const file = join(dir, "a.zzz");
       writeFileSync(file, "x\n\n\ny\n", "utf8");
@@ -363,7 +363,7 @@ test("无 formatter 的扩展名 → 不动", async () => {
 
 test("生成物目录 → 不动", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       mkdirSync(join(dir, "node_modules"), { recursive: true });
       const file = join(dir, "node_modules", "a.go");
@@ -384,7 +384,7 @@ test("生成物目录 → 不动", async () => {
 
 test("文件不存在 → 不动、不抛", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       const pi = fakePi();
       formatOnEdit(pi);
@@ -402,7 +402,7 @@ test("文件不存在 → 不动、不抛", async () => {
 
 test("formatter 失败 → 退回原结果并说明", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       const file = join(dir, "a.go");
       writeFileSync(file, "x\n\n\ny\n", "utf8");
@@ -429,7 +429,7 @@ test("formatter 失败 → 退回原结果并说明", async () => {
 
 test("exec 抛异常 → 同样退回并说明", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       const file = join(dir, "a.go");
       writeFileSync(file, "x\n\n\ny\n", "utf8");
@@ -453,7 +453,7 @@ test("exec 抛异常 → 同样退回并说明", async () => {
 
 test("content 里没有 text 段时追加一段说明", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       const file = join(dir, "a.go");
       writeFileSync(file, "x\n\n\ny\n", "utf8");
@@ -474,7 +474,7 @@ test("content 里没有 text 段时追加一段说明", async () => {
 
 test("相对路径按会话 cwd 解析", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "foe-"));
+    const dir = tempDirSync("foe-");
     try {
       writeFileSync(join(dir, "a.go"), "x\n\n\ny\n", "utf8");
       const pi = fakePi();
@@ -498,7 +498,7 @@ test("状态工具报告关闭状态", async () => {
   await runWithDefaults(async () => {
     const pi = fakePi();
     formatOnEdit(pi);
-    const result = await pi.tools.get("format_on_edit_status").execute("c", {}, undefined, undefined, makeCtx({ cwd: tmpdir() }));
+    const result = await pi.tools.get("format_on_edit_status").execute("c", {}, undefined, undefined, makeCtx({ cwd: testTempRoot() }));
     assert.ok(result.content[0].text.includes("formatting: false"));
     assert.ok(result.content[0].text.includes("formatting: false"));
     assert.ok(result.content[0].text.includes("verification: false"));
@@ -509,7 +509,7 @@ test("状态工具反映已开启", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
     const pi = fakePi();
     formatOnEdit(pi);
-    const result = await pi.tools.get("format_on_edit_status").execute("c", {}, undefined, undefined, makeCtx({ cwd: tmpdir() }));
+    const result = await pi.tools.get("format_on_edit_status").execute("c", {}, undefined, undefined, makeCtx({ cwd: testTempRoot() }));
     assert.ok(result.content[0].text.includes("formatting: true"));
   });
 });
@@ -518,7 +518,7 @@ test("session_shutdown 清理统计不抛", async () => {
   await runWithDefaults(async () => {
     const pi = fakePi();
     formatOnEdit(pi);
-    const ctx = makeCtx({ cwd: tmpdir(), sessionId: "del" });
+    const ctx = makeCtx({ cwd: testTempRoot(), sessionId: "del" });
     assert.doesNotThrow(() => pi.handlers.get("session_shutdown")[0]({ type: "session_shutdown" }, ctx));
   });
 });
@@ -527,7 +527,7 @@ test("payload 缺字段时安静返回", async () => {
   await runWithSettings({ formatOnEdit: true }, async () => {
     const pi = fakePi();
     formatOnEdit(pi);
-    const ctx = makeCtx({ cwd: tmpdir() });
+    const ctx = makeCtx({ cwd: testTempRoot() });
     assert.equal(await pi.emit("tool_result", {}, ctx), undefined);
     assert.equal(await pi.emit("tool_result", undefined, ctx), undefined);
   });

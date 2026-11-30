@@ -1,6 +1,6 @@
 # Format on Edit —— 编辑后格式化与验证
 
-> `local.format-on-edit` v0.4.1 · 权限：`agent.extension` · 两项功能各自默认关闭
+> `local.format-on-edit` v0.4.2 · 权限：`agent.extension` · 两项功能各自默认关闭
 
 成功的 `Edit` / `Write` 可以自动运行 formatter 和项目 checker。格式化失败、验证失败及跳过原因会出现在工具结果中，原工具的成功/失败状态保持不变。升级步骤及历史版本见 [升级记录](docs/UPGRADE.md)。
 

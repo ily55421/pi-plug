@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { tmpdir } from "node:os";
+import { tempDirSync } from "./temp.mjs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import formatOnEdit from "../extension/index.mjs";
@@ -10,7 +10,7 @@ import { ReadFence } from "../extension/fence.mjs";
 
 function deferred() { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; }
 function setup(t, settings = { formatOnEdit: true }, extraExecution = {}) {
-  const dir = fs.mkdtempSync(join(tmpdir(), "foe-safety-"));
+  const dir = tempDirSync("foe-safety-");
   const previous = process.env.PI_DESKTOP_DATA_DIR;
   process.env.PI_DESKTOP_DATA_DIR = dir;
   const settingsPath = join(dir, "plugins/data/local.format-on-edit/settings.json");

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { tempDir } from "./temp.mjs";
 import test from "node:test";
 import formatOnEdit from "../extension/index.mjs";
 import { tagOf } from "../extension/core.mjs";
@@ -17,7 +17,7 @@ function hostExec(command, args, options) {
 }
 
 test("生产入口：真实 gofmt、受保护提交、JSON 同步与 Read 后解锁", { skip: process.platform !== "win32" }, async (t) => {
-  const directory = await mkdtemp(join(process.env.PI_SCRATCH_DIR || tmpdir(), "foe-production-"));
+  const directory = await tempDir("foe-production-");
   const original = process.env.PI_DESKTOP_DATA_DIR;
   process.env.PI_DESKTOP_DATA_DIR = directory;
   const handlers = new Map();

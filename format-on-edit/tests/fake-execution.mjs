@@ -1,13 +1,13 @@
 /** 单元测试适配器：旧式假 formatter 仅可写临时副本，生产路径使用 execution.mjs。 */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tempDirSync } from "./temp.mjs";
 import { basename, dirname, join } from "node:path";
 import { executableFor } from "../extension/project.mjs";
 
 const fakeExecution = {
   async renderFormat(pi, formatter, path, before, ctx, cache, options) {
     const executable = executableFor(formatter.command, path, ctx, cache);
-    const dir = mkdtempSync(join(tmpdir(), "foe-fake-render-"));
+    const dir = tempDirSync("foe-fake-render-");
     const copy = join(dir, basename(path));
     writeFileSync(copy, before);
     try {

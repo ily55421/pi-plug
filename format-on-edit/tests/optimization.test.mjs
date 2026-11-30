@@ -3,8 +3,8 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
+import { tempDirSync } from "./temp.mjs";
 import test from "node:test";
 import registerFormatOnEdit from "../extension/index.mjs";
 import { fakeExecution } from "./fake-execution.mjs";
@@ -13,7 +13,7 @@ import { planFormat, planVerify, tagOf } from "../extension/core.mjs";
 import { projectDeclares } from "../extension/project.mjs";
 
 function fixture(t, settings = { formatOnEdit: true }, execImpl) {
-  const dir = fs.mkdtempSync(join(tmpdir(), "foe-opt-"));
+  const dir = tempDirSync("foe-opt-");
   const previous = process.env.PI_DESKTOP_DATA_DIR;
   process.env.PI_DESKTOP_DATA_DIR = dir;
   const settingsFile = join(dir, "plugins", "data", "local.format-on-edit", "settings.json");
@@ -280,4 +280,26 @@ test("tsc：缺少 tsconfig 时可见地跳过，不误报验证通过", async (
   assert.equal(f.calls.length, 0);
   assert.equal(f.status().details.stats.verifyPassed, 0);
   assert.match(f.status().content[0].text, /last verify:.*skipped/);
+});
+
+test("效率：验证前跳过源码读取，checker 完成后只读取一次最终状态", async (t) => {
+  const f = fixture(t, { verifyOnEdit: true, verifyCommand: "checker" });
+  const file = f.write("a.ts", "const a = 1;\n");
+  await observeReads(t, async (_syncReads, asyncReads) => {
+    await f.edit(file);
+    assert.equal(asyncReads.filter((path) => path === file).length, 1);
+  });
+});
+
+test("身份快照：checker 原地改写同尺寸文件后仍要求 Read", async (t) => {
+  let file;
+  const f = fixture(t, { verifyOnEdit: true, verifyCommand: "checker" }, () => {
+    fs.writeFileSync(file, "const b = 1;\n");
+    return { code: 0, killed: false, stdout: "", stderr: "" };
+  });
+  file = f.write("a.ts", "const a = 1;\n");
+  const result = await f.edit(file);
+  assert.match(text(result), /File content changed during verification/);
+  assert.equal(f.status().details.stats.lastVerify.changed, true);
+  assert.equal(fs.statSync(file).size, Buffer.byteLength("const a = 1;\n"));
 });

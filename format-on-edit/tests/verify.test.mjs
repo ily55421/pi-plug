@@ -9,8 +9,8 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tempDirSync } from "./temp.mjs";
 import { join } from "node:path";
 
 import registerFormatOnEdit from "../extension/index.mjs";
@@ -25,7 +25,7 @@ const PLUGIN_DATA_DIR = String(PLUGIN_ID).replace(/[^a-zA-Z0-9._-]/g, "_");
 
 /** 在临时宿主目录里写一份插件设置，跑完自动还原。 */
 async function withSettings(values, fn) {
-  const dir = mkdtempSync(join(tmpdir(), "plg-verify-"));
+  const dir = tempDirSync("plg-verify-");
   const previous = process.env.PI_DESKTOP_DATA_DIR;
   process.env.PI_DESKTOP_DATA_DIR = dir;
   if (values !== undefined) {
@@ -97,7 +97,7 @@ function makeCtx({ cwd, sessionId = "s1" } = {}) {
  */
 function fixture(content = "const a = 1\n", options = {}) {
   const { withPkg = false, sessionId = "s1", name = "a.ts" } = options;
-  const dir = mkdtempSync(join(tmpdir(), "plg-edit-"));
+  const dir = tempDirSync("plg-edit-");
   const file = join(dir, name);
   writeFileSync(file, content, "utf8");
   if (withPkg) {

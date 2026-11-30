@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tempDir } from "./temp.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
@@ -11,7 +11,7 @@ import { commitFormatted, renderFormat, runCommand } from "../extension/executio
 const windows = process.platform === "win32";
 const executionURL = pathToFileURL(fileURLToPath(new URL("../extension/execution.mjs", import.meta.url))).href;
 const originalScratch = process.env.PI_SCRATCH_DIR;
-const scratch = originalScratch || await mkdtemp(join(tmpdir(), "foe-tests-"));
+const scratch = originalScratch || await tempDir("foe-tests-");
 await mkdir(scratch, { recursive: true });
 process.env.PI_SCRATCH_DIR = scratch;
 const originalTemp = { TEMP: process.env.TEMP, TMP: process.env.TMP };
