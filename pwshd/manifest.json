@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.pwshd",
   "name": "常驻 PowerShell",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "短 PowerShell 命令的常驻通道。每条命令使用新 Runspace，但共享进程环境；工作目录必须可解析，已提交但结果未知的命令不会重放。",
   "i18n": {
     "en": {
