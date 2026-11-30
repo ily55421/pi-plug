@@ -272,7 +272,7 @@ async function main() {
   );
 
   r = await call("memory_recall", { query: "完全不相关的词汇xyzabc" });
-  check("无关查询无命中或极少", r.ok, JSON.stringify(r));
+  check("无关查询没有命中", r.ok && r.hits.length === 0 && r.pending.length === 0, JSON.stringify(r));
 
   console.log("\n[9] 预算与边界");
   r = await call("memory_recall", { query: "项目", limit: 5 });
@@ -355,7 +355,7 @@ async function main() {
   );
 
   // 跨项目迁移
-  const toMove = (await callA("memory_export", { offset: 0 })).records.find((x) => x.text.includes("pnpm") || true);
+  const toMove = (await callA("memory_export", { offset: 0 })).records.find((x) => x.text.includes("pnpm"));
   const rMove = await callA("memory_scope", {
     action: "move",
     id: toMove.id,

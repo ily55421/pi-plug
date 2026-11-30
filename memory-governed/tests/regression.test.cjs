@@ -33,7 +33,8 @@ async function harness(options = {}) {
       unregisterTool: async (name) => tools.delete(name),
     },
   };
-  const sandbox = { pi, module: { exports: {} }, TextEncoder, crypto: options.fallback ? undefined : webcrypto };
+  const sandbox = { pi, module: { exports: {} }, TextEncoder, crypto: options.fallback ? undefined : webcrypto,
+    require: require("node:module").createRequire(path.join(__dirname, "..", "main.js")) };
   vm.runInNewContext(source, sandbox, { filename: "memory-governed/main.js" });
   await sandbox.module.exports.onLoad();
   return { state, pi, tools, mod: sandbox.module.exports, call: (name, args = {}, ctx = {}) => tools.get(name).execute(args, ctx) };
