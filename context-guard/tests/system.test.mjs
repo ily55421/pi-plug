@@ -254,3 +254,55 @@ test("宿主不等待 turn_end 时，必须在异步状态落盘前同步提交 
   const reporting = handlers.turn_end({}, ctx);
   assert.equal(requested, 1); release(); await reporting;
 });
+
+test("达到上限且压缩失败才新建继续会话，压缩成功、忙碌或关闭开关都不兜底", async () => {
+  const run = async ({ accepted, busy = false, fallback = true }) => {
+    const handoffs = [];
+    let control = {};
+    const telemetry = { schemaVersion: 2, runtimeVersion: config.RUNTIME_VERSION, compressionMode: "system", sessionId: "s",
+      model: { provider: "source", id: "exact", api: "openai-responses" }, requestSerial: 5, checkpointSerial: 0,
+      limitExceeded: true, limitAt: 100 };
+    const engine = createSystemEngine({
+      getSettings: async () => ({ ...config.DEFAULTS, enabled: true, threshold: 90, newSessionFallback: fallback }),
+      readTelemetry: async () => telemetry, readControl: async () => control,
+      writeControl: async (_id, value) => { control = value; },
+      getCapabilities: async () => ({ available: true }), delay: async () => {}, now: () => 1000,
+      handoff: { run: async (id, options) => { handoffs.push([id, options]); return { ok: true, sessionId: "dst", message: "已新建继续会话。" }; } },
+      invoke: async operation => {
+        if (operation === "agent/getStatus") return { status: { isRunning: busy } };
+        if (!accepted) throw Object.assign(new Error("failed"), { code: "COMPACTION_FAILED" });
+        return { accepted: true };
+      },
+    });
+    const result = await engine.onTurnEnded({ sessionId: "s", turnId: `t${Math.random()}`, reason: "error" });
+    return { result, handoffs };
+  };
+  const failed = await run({ accepted: false });
+  assert.equal(failed.handoffs.length, 1); assert.equal(failed.result.code, "HANDOFF_STARTED");
+  const succeeded = await run({ accepted: true });
+  assert.equal(succeeded.handoffs.length, 0);
+  const busy = await run({ accepted: false, busy: true });
+  assert.equal(busy.handoffs.length, 0); assert.equal(busy.result.code, "AGENT_BUSY");
+  const disabled = await run({ accepted: false, fallback: false });
+  assert.equal(disabled.handoffs.length, 0);
+});
+
+test("协议标识与配置不同仍然触发压缩，复现本轮真实故障", async () => {
+  const requests = [];
+  const settings = { ...config.DEFAULTS, enabled: true, threshold: 90,
+    sourceProvider: "71b15feb-c546-4206-8844-e5b38c7ee3ce", sourceModelId: "gpt-6.1-sol", sourceApi: "openai-codex-responses" };
+  const handlers = registerGuard({ on() {} }, {
+    readSettings: () => settings,
+    readState: () => ({ schemaVersion: 2, sessionId: "real", requestSerial: 103, checkpointSerial: 0 }),
+    readBinding: () => ({ sessionId: "real", providerId: "71b15feb-c546-4206-8844-e5b38c7ee3ce", modelId: "gpt-6.1-sol", observedAt: Date.now() }),
+    publish: async () => {},
+  });
+  const ctx = { model: { provider: "custom", id: "gpt-6.1-sol", api: "openai-responses" },
+    sessionManager: { getSessionId: () => "real", getBranch: () => [], getLeafId: () => null },
+    modelRegistry: { find() {} }, getContextUsage: () => ({ percent: 22 }),
+    compact: () => requests.push("compact"), isIdle: () => false, ui: { setStatus() {} } };
+  await handlers.turn_start({ turnIndex: 0 }, ctx);
+  assert.equal(requests.length, 1);
+  await handlers.turn_start({ turnIndex: 1 }, ctx);
+  assert.equal(requests.length, 1, "排队后不应重复请求压缩");
+});

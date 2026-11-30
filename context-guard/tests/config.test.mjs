@@ -9,15 +9,19 @@ test("默认关闭，空配置和畸形设置不触发", () => {
   assert.equal(DEFAULTS.enabled, false);
   for (const input of [undefined, null, [], "enabled", { enabled: "true" }]) assert.equal(matches({ provider: "source", id: "GPT/exact", api: "openai-responses" }, normalize(input)), false);
 });
-test("供应商、完整模型 ID、协议区分大小写且精确匹配", () => {
+test("供应商与完整模型 ID 精确匹配，协议标识不参与拦截", () => {
   const model = { provider: "source", id: "GPT/exact", api: "openai-responses" };
   assert.equal(matches(model, configured), true);
-  for (const patch of [{ provider: "other" }, { id: "GPT" }, { id: "gpt/exact" }, { api: "openai-completions" }]) assert.equal(matches({ ...model, ...patch }, configured), false);
+  // 宿主按会话决定协议适配器，可能与配置里保存的名字不同；不能因此让规则静默失效。
+  assert.equal(matches({ ...model, api: "openai-codex-responses" }, configured), true);
+  assert.equal(matches({ ...model, api: undefined }, configured), true);
+  for (const patch of [{ provider: "other" }, { id: "GPT" }, { id: "gpt/exact" }]) assert.equal(matches({ ...model, ...patch }, configured), false);
   assert.equal(matches(model, { ...configured, enabled: false }), false);
 });
-test("启用前必须填满匹配条件与压缩目标", () => {
+test("启用前必须填满供应商、模型与压缩目标，协议可留空", () => {
   assert.deepEqual(validate(configured), configured);
-  for (const key of ["sourceProvider", "sourceModelId", "sourceApi", "compressionProvider", "compressionModelId"]) assert.throws(() => validate({ ...configured, [key]: "  " }));
+  for (const key of ["sourceProvider", "sourceModelId", "compressionProvider", "compressionModelId"]) assert.throws(() => validate({ ...configured, [key]: "  " }));
+  assert.doesNotThrow(() => validate({ ...configured, sourceApi: "" }));
   assert.doesNotThrow(() => validate({ ...DEFAULTS }));
 });
 test("拒绝隐式类型、超限轮次和额外设置", () => {

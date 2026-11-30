@@ -10,3 +10,7 @@ button,input,select{font:inherit}button,select,input{color:inherit}button{cursor
 .layout{grid-template-areas:"settings status"}.settings{grid-area:settings;min-width:0}.right-column{grid-area:status;min-width:0}
 @media(max-width:780px){.layout{grid-template-areas:"status" "settings"}.right-column{grid-template-columns:1fr}.flow-card{display:none}.hero{gap:12px;padding:18px 0}.hero .badge{margin-top:4px}.topbar{padding-bottom:16px}}
 @media(max-width:420px){.shell{padding:14px 12px}.card{padding:16px}.hero{align-items:center}.hero h1{font-size:24px}.hero .eyebrow{display:none}.status-meta>div{gap:12px;padding:4px 0}.status-meta{font-size:10px}.count strong{font-size:42px}.section-head{gap:8px}}
+
+.manual-actions .secondary{width:100%;margin-top:9px;min-height:40px;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--ink);font-size:12px;font-weight:600;white-space:normal}
+.manual-actions .secondary:hover:not(:disabled){border-color:var(--focus)}
+.manual-actions .secondary:disabled{opacity:.55}

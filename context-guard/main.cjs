@@ -5,6 +5,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const { normalize, validate } = require("./config.cjs");
 const { createSystemEngine } = require("./system-engine.cjs");
 const { bindModel, createBindingResolver } = require("./provider-binding.cjs");
+const { createHandoffRunner } = require("./fallback.cjs");
 let writes = Promise.resolve();
 let engine = null;
 let pollTimer = null;
@@ -50,6 +51,16 @@ async function capabilities() {
     return { available: false, message: permission ? "请在插件页授予 desktop.control 权限并重新加载插件。" : "系统压缩接口探测失败；请检查宿主连接后刷新，不应直接判定为宿主不支持。" };
   }
 }
+let handoffRunner = null;
+function handoff() {
+  if (!handoffRunner) handoffRunner = createHandoffRunner({
+    invoke: (operation, args) => pi.desktop.invoke({ operation, args }),
+    readTelemetry: id => readJson(statusName(id)),
+    readControl: id => readJson(controlName(id)),
+    writeControl: (id, value) => writeJson(controlName(id), value),
+  });
+  return handoffRunner;
+}
 function system() {
   if (!engine) engine = createSystemEngine({
     getSettings: () => pi.plugin.getSettings(),
@@ -63,6 +74,7 @@ function system() {
     writeControl: (id, value) => writeJson(controlName(id), value),
     getCapabilities: capabilities,
     invoke: (operation, args) => pi.desktop.invoke({ operation, args }),
+    handoff: handoff(),
   });
   return engine;
 }
@@ -110,6 +122,13 @@ async function onPanelInvoke(channel, payload) {
         runtime: runtime.status === "fulfilled" ? runtime.value : { phase: "error", systemAvailable: false, message: "状态读取失败，请刷新重试。" } };
     }
     if (channel === "guard.status") return { ok: true, runtime: await runtimeStatus() };
+    if (channel === "guard.handoff") {
+      if (!payload || typeof payload.sessionId !== "string") throw new Error("请刷新并确认目标会话。");
+      if (await activeId() !== payload.sessionId) return { ok: false, code: "SESSION_CHANGED", message: "会话已切换，请刷新后再操作；没有新建会话。" };
+      const outcome = await handoff().run(payload.sessionId, { force: true, reason: "limit" });
+      system().invalidate?.(payload.sessionId);
+      return { ...outcome, runtime: await runtimeStatus() };
+    }
     if (channel === "guard.compact") {
       if (!payload || typeof payload.sessionId !== "string") throw new Error("请刷新并确认目标会话。");
       return compactActive(payload.sessionId);
@@ -165,6 +184,7 @@ async function onUnload() {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = null;
   engine?.dispose(); engine = null;
+  handoffRunner = null;
   bindings?.dispose(); bindings = null;
   await pi.commands.unregister("context-guard.open");
   await pi.commands.unregister("context-guard.compact");

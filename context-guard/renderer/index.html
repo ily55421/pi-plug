@@ -12,7 +12,7 @@
   <main class="shell">
     <header class="topbar">
       <div class="brand"><span class="brand-icon" aria-hidden="true">↗</span><span><span data-i18n="brand">续航压缩</span> <small>CONTEXT GUARD</small></span></div>
-      <span class="version">v0.4.2</span>
+      <span class="version">v0.5.0</span>
     </header>
     <section class="hero">
       <div><p class="eyebrow">LESS CONTEXT. MORE CONTINUITY.</p><h1 data-i18n="title">让长对话，继续。</h1><p class="intro" data-i18n="intro">在右侧管理自动压缩规则，查看当前会话状态，并按需手动压缩。</p></div>
@@ -30,7 +30,7 @@
           <p class="field-note context-readout"><span data-i18n="contextUsage">上下文占用率</span>：<strong id="contextUsage">—</strong></p>
           <p id="runtimeMessage" class="muted" role="status" aria-live="polite">连接当前会话后显示插件计数。</p>
           <dl class="status-meta"><div><dt data-i18n="currentSession">会话 ID</dt><dd id="runtimeSession" class="mono">—</dd></div><div><dt data-i18n="currentModel">当前主模型</dt><dd id="runtimeModel">—</dd></div><div><dt data-i18n="runtimeVersion">实际运行扩展</dt><dd id="runtimeVersion">—</dd></div><div><dt data-i18n="telemetryUpdated">扩展采样时间</dt><dd id="telemetryUpdated">—</dd></div><div><dt data-i18n="lastCompact">最近压缩</dt><dd id="lastCompact">—</dd></div><div><dt data-i18n="updated">状态更新</dt><dd id="updated">—</dd></div></dl>
-          <div class="manual-actions"><button type="button" id="compact" class="primary" disabled>立即系统压缩</button><p id="compactHint" class="field-note" role="status">连接会话后可手动调用系统 /compact。</p><p class="field-note" data-i18n="manualHint">只压缩，不发送消息。完成后可在会话中点击“继续”，不会自动重发任务；规则关闭时也可手动压缩。</p></div>
+          <div class="manual-actions"><button type="button" id="compact" class="primary" disabled>立即系统压缩</button><button type="button" id="handoff" class="secondary" disabled>新建继续会话</button><p id="compactHint" class="field-note" role="status">连接会话后可手动调用系统 /compact。</p><p id="handoffHint" class="field-note" role="status"></p><p class="field-note" data-i18n="manualHint">只压缩，不发送消息。完成后可在会话中点击“继续”，不会自动重发任务；规则关闭时也可手动压缩。</p></div>
           <p class="field-note refresh-note" data-i18n="refreshHint">刷新只更新会话状态，保留未保存配置；初始化失败时可点击刷新重试加载。</p>
         </section>
         <section class="card flow-card"><p class="eyebrow">HOW IT WORKS</p><h2 data-i18n="flow">压缩一下，接着工作。</h2><ol class="steps"><li><span>01</span><div><b data-i18n="step1">监测轮次与上下文</b><p data-i18n="step1Hint">每个模型请求与工具结果边界检查阈值，预留压缩余量。</p></div></li><li><span>02</span><div><b data-i18n="step2">在模型请求前压缩</b><p data-i18n="step2Hint">长任务无需等待结束；空闲时每 4 秒巡检补执行。</p></div></li><li><span>03</span><div><b data-i18n="step3">确认检查点</b><p data-i18n="step3Hint">工具循环由宿主接着运行；任务已停止时需点击“继续”，插件不重发任务。</p></div></li></ol></section>
@@ -45,9 +45,9 @@
         <select id="sourceModel"><option value="" data-i18n="allModels">所有主模型（系统模式）</option></select>
         <p id="sourceDetail" class="field-note mono">不限定主模型，使用当前会话的系统压缩。</p>
         <label for="sourceApi" data-i18n="protocol">主模型协议</label>
-        <input id="sourceApi" list="apis" type="text" maxlength="256" value="openai-responses" spellcheck="false" disabled>
+        <input id="sourceApi" list="apis" type="text" maxlength="256" value="" spellcheck="false" disabled>
         <datalist id="apis"><option value="openai-responses"><option value="openai-codex-responses"><option value="openai-completions"><option value="anthropic-messages"></datalist>
-        <p class="field-note" data-i18n="protocolHint">仅指定主模型时需要填写实际 API 标识；不匹配时跳过，不自动猜测。</p>
+        <p class="field-note" data-i18n="protocolHint">可选，仅作记录：协议标识由宿主按会话决定，可能与这里不同，不参与匹配，留空也能触发。</p>
         <div id="compressionFields" class="model-fields" hidden>
           <label for="compressionModel" data-i18n="compressionModel">压缩专用模型</label>
           <select id="compressionModel" disabled><option value="" data-i18n="choose">选择已配置的模型</option></select>
@@ -59,6 +59,8 @@
         <p class="field-note" data-i18n="countHint">计数为插件记录，旧会话或重载后可能不完整，不含 HTTP 内部重试；手动系统压缩可为旧会话重建基线。</p>
         <label class="checkbox-row" for="rescueOnLimit"><input id="rescueOnLimit" type="checkbox" checked><span data-i18n="rescue">达到会话轮次上限时自动救援</span></label>
         <p class="field-note" data-i18n="rescueHint">需启用规则；识别明确的轮次上限或上下文超长错误后尝试系统压缩，不自动重发任务。</p>
+        <label class="checkbox-row" for="newSessionFallback"><input id="newSessionFallback" type="checkbox" checked><span data-i18n="fallback">压缩无法恢复上限时新建继续会话</span></label>
+        <p class="field-note" data-i18n="fallbackHint">仅在明确的轮次上限或上下文超长、且系统压缩未能恢复时生效：新建同项目会话并发送交接指令，原会话保留；结果未知或会话忙碌时不会新建。</p>
         <div class="form-footer"><span id="saveState" class="muted" role="status" aria-live="polite">配置仅保存在本机</span><button id="save" type="submit" class="primary" data-i18n="save">保存配置 ↗</button></div>
       </form>
     </div>

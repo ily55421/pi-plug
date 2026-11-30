@@ -18,11 +18,13 @@ function bindModel(model, sessionId, binding, now = Date.now(), notBefore = 0) {
 }
 function matchingIssue(model, settings) {
   if (systemMatches(model, settings)) return null;
-  const modelMatches = model?.id === settings.sourceModelId && model?.api === settings.sourceApi;
+  // 只按供应商与完整模型 ID 判断；协议由宿主按会话决定，可能随适配器变化。
+  const modelMatches = model?.id === settings.sourceModelId;
   if (modelMatches && !model.configuredProviderId && model.provider === "custom" && settings.sourceProvider !== "custom") {
     return { phase: "waitingIdentity", message: "正在核对宿主会话的供应商身份；确认前不会自动压缩。" };
   }
-  return { phase: "notMatched", message: "当前会话的供应商、模型或协议未匹配规则，不会自动压缩；手动系统压缩仍可使用。" };
+  if (modelMatches) return { phase: "notMatched", message: "当前会话的服务供应商未匹配规则，不会自动压缩；手动系统压缩仍可使用。" };
+  return { phase: "notMatched", message: "当前会话的模型 ID 未匹配规则，不会自动压缩；手动系统压缩仍可使用。" };
 }
 function createBindingResolver({ getSettings, invoke, writeBindings, now = Date.now }) {
   let records = Object.create(null);

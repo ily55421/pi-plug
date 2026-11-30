@@ -37,7 +37,7 @@ test("当前桌面兼容契约被正确拒绝，不伪造计数或触发压缩",
   assert.equal(f.compacts.length, 0); assert.equal(f.calls.length, 0);
 });
 test("默认关闭与精确匹配失败时不改宿主行为", async () => {
-  for (const patch of [{ enabled: false }, { sourceApi: "other" }, { sourceProvider: "other" }, { sourceModelId: "gpt" }]) {
+  for (const patch of [{ enabled: false }, { sourceProvider: "other" }, { sourceModelId: "gpt" }]) {
     const f = fixture(patch);
     await f.handlers.agent_settled({}, f.ctx);
     assert.equal(await f.handlers.session_before_compact(f.event, f.ctx), undefined);

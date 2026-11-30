@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "local.context-guard",
   "name": "续航压缩",
-  "version": "0.4.2",
-  "description": "右侧常驻续航压缩管理：查看会话轮次与上下文、管理自动压缩规则并手动压缩；保留供应商身份精确匹配、请求边界触发和空闲兜底。",
+  "version": "0.5.0",
+  "description": "右侧常驻续航压缩管理：查看会话轮次与上下文、管理自动压缩规则并手动压缩；按服务供应商与完整模型 ID 匹配，达到轮次上限且压缩无法恢复时新建继续会话并发送交接指令。",
   "author": "local",
   "license": "MIT",
   "main": "main.cjs",
@@ -19,9 +19,10 @@
       { "key": "enabled", "title": "启用自动续航压缩", "type": "boolean", "default": false, "scope": "plugin", "description": "默认使用系统原生压缩，无需选择专用摘要模型。关闭后仍可手动点击立即系统压缩。" },
       { "key": "compressionMode", "title": "压缩方式", "type": "select", "default": "system", "scope": "plugin", "enum": [{ "label": "系统原生压缩（推荐）", "value": "system" }, { "label": "独立摘要模型（高级原生 SDK）", "value": "dedicated" }] },
       { "key": "rescueOnLimit", "title": "明确轮次或上下文上限错误后尝试系统压缩", "type": "boolean", "default": true, "scope": "plugin", "description": "仅在自动规则启用且错误明确为轮次上限或上下文超长时生效；不自动重发任务。" },
+      { "key": "newSessionFallback", "title": "压缩无法恢复上限时新建继续会话", "type": "boolean", "default": true, "scope": "plugin", "description": "仅当归因于明确的轮次上限或上下文超长、且系统压缩未能恢复时生效：新建同项目会话并发送交接指令，原会话保留。结果未知或会话仍在运行时不会新建。" },
       { "key": "sourceProvider", "title": "主模型供应商 ID（系统模式可留空）", "type": "string", "default": "", "scope": "plugin" },
       { "key": "sourceModelId", "title": "主模型完整 ID（系统模式可留空）", "type": "string", "default": "", "scope": "plugin" },
-      { "key": "sourceApi", "title": "主模型协议（筛选模型时精确匹配）", "type": "string", "default": "openai-responses", "scope": "plugin" },
+      { "key": "sourceApi", "title": "主模型协议（可选，仅作记录）", "type": "string", "default": "", "scope": "plugin", "description": "协议标识由宿主按会话决定，可能与配置不同；不参与匹配，留空也能触发。" },
       { "key": "compressionProvider", "title": "高级模式：压缩模型供应商 ID", "type": "string", "default": "", "scope": "plugin" },
       { "key": "compressionModelId", "title": "高级模式：压缩模型完整 ID", "type": "string", "default": "", "scope": "plugin" },
       { "key": "threshold", "title": "提前请求压缩的轮次", "type": "number", "default": 90, "scope": "plugin", "description": "2–98 的整数，默认 90；按插件观测的模型轮次。" },
@@ -31,5 +32,5 @@
   "permissions": ["ui.view", "models.list", "agent.extension", "desktop.control"],
   "engines": { "piDesktop": ">=0.23.0" },
   "activationEvents": ["onStartup", "onCommand:context-guard.open", "onCommand:context-guard.compact"],
-  "safetyNotes": "使用 agent.extension 在模型请求和工具结果边界采样、计数并请求系统压缩。desktop.control 的只读 session/list 摘要用于解析会话供应商 UUID，不读取消息正文；身份按会话和模型校验，过期或冲突时不自动压缩，绝不将 custom 作为供应商通配符。agent/getStatus 与 agent/compact 用于空闲兜底和手动操作。不调用 abort、不发送消息、不修改主模型。仅检查点或官方完成响应确认成功，临时失败冷却后有限重试，未知结果不自动重复。私有状态只保存公开身份、计数、用量和诊断，不保存正文或凭据。"
+  "safetyNotes": "使用 agent.extension 在模型请求和工具结果边界采样、计数并请求系统压缩。规则只按会话所属服务 UUID 与完整模型 ID 匹配，协议标识不参与拦截。desktop.control 的只读 session/list 摘要用于解析会话供应商 UUID，不读取消息正文；身份按会话和模型校验，过期或冲突时不自动压缩，绝不将 custom 作为供应商通配符。上限错误后先尝试系统压缩与 agent/compact；只有明确失败才用 session/create 新建同项目会话、session/open 切换并 agent/prompt 发送固定交接指令，同一上限只执行一次，结果未知或会话忙碌时不新建，也绝不自动重发原任务。不调用 abort、不修改主模型。私有状态只保存公开身份、计数、用量和诊断，不保存正文或凭据。"
 }

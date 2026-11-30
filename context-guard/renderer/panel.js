@@ -11,6 +11,7 @@
   let snapshotPending = false;
   let manualRefreshing = false;
   let compactPending = false;
+  let handoffPending = false;
   let statusPending = 0;
   let runtimeSequence = 0;
   let currentRuntime = {};
@@ -40,6 +41,7 @@
     systemUnavailable: "System /compact is currently unavailable for this session. Check the host connection and desktop.control permission; follow the runtime message.",
     loadFirst: "Load the session state before using manual compaction.", connectSession: "Connect a session to use system /compact.", busyHint: "Wait until the session is idle before compacting.", compactingHint: "A compaction request is in progress. Please wait.", manualReady: "Calls system /compact for the session ID displayed above.",
     sessionChanged: "The session changed. Refresh the session state before trying again.", invalidResponse: "The extension returned incomplete data. Refresh to retry.", approximate: "Plugin-recorded count; the session baseline may be incomplete.", progress: "Plugin-recorded requests toward the compaction threshold", enableLabel: "Enable context guard",
+    handedOff: "Continuation session created", fallback: "Create a continuation session when compaction cannot recover", fallbackHint: "Only after an explicit turn or context limit that compaction could not recover: creates a session in the same project and sends a handoff prompt; the original stays. Unknown results or a busy session never create one.", handoff: "Create continuation session", handoffPending: "Creating…", handoffHint: "Creates a session in the same project and sends a fixed handoff prompt; the original session stays, and no task is resent automatically.", handoffDone: "Continuation session:",
   };
   const zh = {
     enabled: "已启用", disabled: "未启用", allModelsHint: "不限定主模型，使用当前会话的系统压缩。", preview: "当前为界面预览。请在 PI-Desktop 中打开本插件以配置规则和操作当前会话。",
@@ -52,6 +54,7 @@
     systemUnavailable: "当前会话暂不可调用系统 /compact。请检查宿主连接与 desktop.control 授权，以运行状态提示为准。",
     loadFirst: "加载会话状态后可手动压缩。", connectSession: "连接会话后可手动调用系统 /compact。", busyHint: "会话忙碌，请等待空闲后再压缩。", compactingHint: "正在处理压缩请求，请稍候。", manualReady: "对上方显示的会话 ID 调用系统 /compact。",
     sessionChanged: "会话已切换，请刷新会话状态后重试。", invalidResponse: "扩展返回的数据不完整，请点击刷新重试。", approximate: "插件记录计数，会话基线可能不完整。", progress: "距压缩阈值的插件记录轮次", enableLabel: "启用续航压缩", contextThreshold: "上下文占用率触发", contextUsage: "上下文占用率", contextHint: "读取宿主实时 tokens/窗口估算；当轮次计数不完整时，优先使用此信号触发。",
+    handedOff: "已新建继续会话", fallback: "压缩无法恢复上限时新建继续会话", fallbackHint: "仅在明确的轮次上限或上下文超长、且压缩未能恢复时生效：新建同项目会话并发送交接指令，原会话保留；结果未知或会话忙碌时不会新建。", handoff: "新建继续会话", handoffPending: "正在新建…", handoffHint: "新建同项目会话并发送固定交接指令；原会话保留，不会自动重发任务。", handoffDone: "继续会话：",
   };
   const originalText = new Map([...document.querySelectorAll("[data-i18n]")].map(node => [node.dataset.i18n, node.textContent]));
   const t = key => (locale.startsWith("zh") ? zh[key] || originalText.get(key) : en[key]) || key;
@@ -118,7 +121,7 @@
     $("compressionModel").disabled = locked || !dedicated;
     $("sourceApi").disabled = locked || (!dedicated && !selected);
     $("sourceModel").required = $("enabled").checked && dedicated;
-    $("sourceApi").required = $("enabled").checked && (dedicated || selected);
+    $("sourceApi").required = false;
     $("compressionModel").required = $("enabled").checked && dedicated;
     $("sourceDetail").textContent = selected ? modelParts($("sourceModel").value).join(" / ") : t(dedicated ? "choose" : "allModelsHint");
     $("refresh").disabled = !bridge?.invoke || snapshotPending || manualRefreshing || compactPending;
@@ -134,6 +137,9 @@
     else if (phase === "busy" || currentRuntime.running === true) hint = "busyHint";
     else if (!currentRuntime.systemAvailable) hint = currentRuntime.capability === "permissionRequired" ? "permissionHint" : "systemUnavailable";
     $("compactHint").textContent = t(hint);
+    $("handoff").disabled = !bridge?.invoke || !initialized || !currentRuntime.sessionId || compactPending || handoffPending || currentRuntime.systemAvailable !== true;
+    $("handoff").textContent = t(handoffPending ? "handoffPending" : "handoff");
+    $("handoffHint").textContent = currentRuntime.handoff?.sessionId ? `${t("handoffDone")} ${currentRuntime.handoff.sessionId}` : t("handoffHint");
     compatibility();
   }
   function applySettings(settings) {
@@ -141,6 +147,7 @@
     $("enabled").checked = saved.enabled === true;
     $("compressionMode").value = saved.compressionMode;
     $("rescueOnLimit").checked = saved.rescueOnLimit;
+    $("newSessionFallback").checked = saved.newSessionFallback !== false;
     $("sourceApi").value = typeof saved.sourceApi === "string" ? saved.sourceApi : "";
     $("threshold").value = saved.threshold ?? 90;
     $("contextThreshold").value = saved.contextThreshold ?? 80;
@@ -160,7 +167,7 @@
     const status = currentRuntime;
     const phase = status.phase || "waiting";
     $("phase").textContent = t(phase);
-    $("statusDot").className = `dot ${["error", "cooldown", "unsupported", "reloadRequired", "notMatched", "waitingIdentity"].includes(phase) ? "error" : ["ready", "queued", "success", "compacting"].includes(phase) ? "active" : ""}`;
+    $("statusDot").className = `dot ${["error", "cooldown", "unsupported", "reloadRequired", "notMatched", "waitingIdentity"].includes(phase) ? "error" : ["ready", "queued", "success", "compacting", "handedOff"].includes(phase) ? "active" : ""}`;
     $("count").textContent = Number.isInteger(status.count) ? `${status.countExact === false ? "≈" : ""}${status.count}` : "—";
     $("count").title = t("approximate");
     const max = Number.isInteger(status.threshold) ? status.threshold : saved?.threshold || 90;
@@ -210,7 +217,8 @@
     const [sourceProvider = "", sourceModelId = ""] = modelParts($("sourceModel").value);
     const [compressionProvider = "", compressionModelId = ""] = modelParts($("compressionModel").value);
     const payload = { enabled: $("enabled").checked, sourceProvider, sourceModelId, sourceApi: $("sourceApi").value.trim(), compressionProvider, compressionModelId,
-      threshold: Number($("threshold").value), contextThreshold: Number($("contextThreshold").value), compressionMode: $("compressionMode").value, rescueOnLimit: $("rescueOnLimit").checked };
+      threshold: Number($("threshold").value), contextThreshold: Number($("contextThreshold").value), compressionMode: $("compressionMode").value,
+      rescueOnLimit: $("rescueOnLimit").checked, newSessionFallback: $("newSessionFallback").checked };
     saving = true;
     updateControls();
     renderSaveState();
@@ -301,6 +309,22 @@
       updateControls();
     }
     if (refreshAfter) await refresh();
+  });
+  $("handoff").addEventListener("click", async () => {
+    if (!bridge?.invoke || $("handoff").disabled) return;
+    const sessionId = currentRuntime.sessionId;
+    handoffPending = true;
+    updateControls();
+    try {
+      const result = await invoke("guard.handoff", { sessionId });
+      if (result.runtime) setRuntime(result.runtime);
+      notice(result.message || t("handoffHint"));
+    } catch (error) {
+      notice(error.message, true);
+    } finally {
+      handoffPending = false;
+      updateControls();
+    }
   });
   async function start() {
     appearance(null);

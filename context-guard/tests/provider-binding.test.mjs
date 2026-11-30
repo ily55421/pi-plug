@@ -70,11 +70,15 @@ test("其他会话、其他模型、未来时间和过期身份都被拒绝", ()
   }
   assert.equal(bindModel(rawModel, "s", valid, 100000, 100001).configuredProviderId, undefined);
 });
-test("不沿用遥测里的旧 configuredProviderId，也不绕过协议精确匹配", () => {
+test("不沿用遥测里的旧 configuredProviderId；协议变化不影响匹配", () => {
   assert.equal(bindModel({ ...rawModel, configuredProviderId: SERVICE }, "s", null, 1000).configuredProviderId, undefined);
-  const model = bindModel({ ...rawModel, api: "openai-completions" }, "s", { sessionId: "s", providerId: SERVICE, modelId: rawModel.id, observedAt: 1000 }, 1000);
-  assert.equal(config.matches(model, rule), false);
-  assert.equal(matchingIssue(model, rule).phase, "notMatched");
+  const model = bindModel({ ...rawModel, api: "openai-codex-responses" }, "s", { sessionId: "s", providerId: SERVICE, modelId: rawModel.id, observedAt: 1000 }, 1000);
+  assert.equal(config.matches(model, rule), true);
+  assert.equal(matchingIssue(model, rule), null);
+  // 服务供应商不同仍然拒绝，不能让 custom 变成跨供应商通配符。
+  const other = bindModel({ ...rawModel, api: "openai-codex-responses" }, "s", { sessionId: "s", providerId: OTHER, modelId: rawModel.id, observedAt: 1000 }, 1000);
+  assert.equal(config.matches(other, rule), false);
+  assert.equal(matchingIssue(other, rule).phase, "notMatched");
 });
 test("模型切换后拒绝切换之前的身份采样，等待新绑定", async () => {
   const f = fixture({ count: 156 }); f.advance(1);

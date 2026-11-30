@@ -171,3 +171,31 @@ test("真实入口文件往返：宿主 UUID 摘要经 bindings.json 传给 cust
     stored = { ...DEFAULTS };
   }
 });
+
+test("手动新建继续会话：走官方 session/create 与 agent/prompt，切换会话时拒绝", async () => {
+  const { RUNTIME_VERSION } = require("../config.cjs");
+  const oldInvoke = pi.desktop.invoke; const oldActive = active; const seen = [];
+  active = "handoff-src"; stored = { ...DEFAULTS, enabled: true };
+  try {
+    pi.desktop.invoke = async request => {
+      seen.push(request);
+      if (request.operation === "session/list") return { sessions: [{ id: "handoff-src", title: "长任务", mode: "agent", projectPath: "E:\\repo", providerId: "svc", modelId: "m" }] };
+      if (request.operation === "session/create") return { session: { id: "handoff-dst" } };
+      if (request.operation === "session/open") return { ok: true };
+      if (request.operation === "agent/prompt") return { accepted: true };
+      if (request.operation === "agent/getStatus") return { status: { isRunning: false } };
+      throw new Error(`unexpected ${request.operation}`);
+    };
+    await writeFile(join(dir, host.statusName(active)), JSON.stringify({ schemaVersion: 2, sessionId: active,
+      runtimeVersion: RUNTIME_VERSION, compressionMode: "system", requestSerial: 120, checkpointSerial: 0,
+      limitExceeded: true, limitAt: 5000 }));
+    const wrong = await host.onPanelInvoke("guard.handoff", { sessionId: "other-session" });
+    assert.equal(wrong.code, "SESSION_CHANGED"); assert.equal(seen.length, 0);
+    const result = await host.onPanelInvoke("guard.handoff", { sessionId: active });
+    assert.equal(result.ok, true); assert.equal(result.sessionId, "handoff-dst");
+    const prompt = seen.find(call => call.operation === "agent/prompt");
+    assert.equal(prompt.args[0].sessionId, "handoff-dst");
+    assert.match(prompt.args[0].content, /handoff-src/);
+    assert.equal(seen.some(call => call.operation === "agent/compact"), false);
+  } finally { pi.desktop.invoke = oldInvoke; active = oldActive; stored = { ...DEFAULTS }; }
+});

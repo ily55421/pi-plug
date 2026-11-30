@@ -31,7 +31,7 @@ function contextDue(telemetry, settings, control = {}) {
 function limitDue(telemetry, settings, control = {}) {
   return telemetry?.limitExceeded === true && settings.rescueOnLimit && (telemetry.limitAt || 0) > Math.max(control.lastCompactAt || 0, telemetry.lastCompactAt || 0);
 }
-function createSystemEngine({ getSettings, readTelemetry, readControl, writeControl, getCapabilities, invoke, now = Date.now, delay = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+function createSystemEngine({ getSettings, readTelemetry, readControl, writeControl, getCapabilities, invoke, handoff = null, now = Date.now, delay = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   const flights = new Map();
   const cache = new Map();
   const handled = new Set();
@@ -56,7 +56,8 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     const base = { sessionId, systemAvailable, capability: systemAvailable ? "system" : isNative && t.capability === "native" ? "native" : "permissionRequired", compressionMode: settings.compressionMode,
       runtimeVersion: t.runtimeVersion || null, expectedVersion: RUNTIME_VERSION, extensionCurrent, telemetryAt: t.updatedAt || null,
       count, countExact: t.countExact === true && numeric(t.requestSerial) && count !== null, threshold: settings.threshold, contextThreshold: settings.contextThreshold,
-      contextUsage: t.contextUsage || null, contextDue: contextIsDue, model: t.model || null, lastCompactAt, updatedAt: now() };
+      contextUsage: t.contextUsage || null, contextDue: contextIsDue, model: t.model || null, lastCompactAt, updatedAt: now(),
+      handoff: control.handoff || null, newSessionFallback: settings.newSessionFallback !== false };
     if (settings.compressionMode === "dedicated") return { ...base, capability: t.capability === "native" ? "native" : "unsupported", phase: t.capability === "native" ? t.phase || "waiting" : "unsupported", message: t.capability === "native" ? t.message : "当前桌面会话不支持独立摘要模型；请选择系统原生压缩，或直接点击立即系统压缩。" };
     if (!systemAvailable) {
       if (extensionCurrent && t.boundaryAvailable) return { ...base, capability: isNative ? "native" : "boundary", phase: t.phase || "ready", message: t.message || "模型请求边界压缩可用，手动桌面压缩接口不可用。" };
@@ -79,6 +80,7 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     } catch { return { ...base, phase: "error", systemAvailable: false, message: "系统状态查询失败，请刷新后再试；仍可使用 /compact。" }; }
     if (control.phase === "success" && control.settingsSignature === signature(settings) && now() - control.updatedAt < 30000) return { ...base, phase: "success", message: control.message };
     if (!settings.enabled) return { ...base, phase: "disabled", message: "自动规则已关闭；仍可点击立即系统压缩。" };
+    if (control.handoff?.delivered === true && t.limitExceeded === true) return { ...base, phase: "handedOff", message: "已达会话轮次上限，已新建继续会话并发送交接指令；原会话保留，可随时查看。" };
     if (!extensionCurrent) return { ...base, phase: "reloadRequired", message: "当前会话没有运行本版压缩扩展。请安装新版后完整退出并重启 PI-Desktop，再继续原会话；手动系统压缩仍可使用。" };
     const issue = matchingIssue(t.model, settings);
     if (issue) return { ...base, ...issue };
@@ -139,6 +141,17 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     flights.set(sessionId, operation);
     try { return await operation; } finally { if (flights.get(sessionId) === operation) flights.delete(sessionId); }
   }
+  const NO_FALLBACK = new Set(["AGENT_BUSY", "RESULT_UNKNOWN"]);
+  // 只有明确的上限错误且压缩没有恢复时才新建继续会话；未知结果不重复执行。
+  async function withHandoff(sessionId, settings, result, reason) {
+    if (!handoff || settings.newSessionFallback === false) return result;
+    if (result?.ok === true || NO_FALLBACK.has(String(result?.code || ""))) return result;
+    const outcome = await handoff.run(sessionId, { reason });
+    // 交接执行器已经把结果写进 control 文件；丢弃本地缓存，下一次快照读回真实状态。
+    cache.delete(sessionId);
+    if (!outcome?.ok) return { ...(result || {}), handoff: outcome };
+    return { ...(result || {}), ok: false, code: "HANDOFF_STARTED", handoff: outcome, message: outcome.message };
+  }
   async function onTurnEnded(raw) {
     const event = raw?.payload || raw;
     if (disposed || !validId(event?.sessionId) || typeof event.turnId !== "string" || event.reason === "aborted") return;
@@ -163,9 +176,10 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     for (let attempt = 0; attempt < 3; attempt++) {
       if (disposed) return;
       result = await compact(event.sessionId, { expectedSignature: signature(settings) });
-      if (result?.code !== "AGENT_BUSY") return result;
+      if (result?.code !== "AGENT_BUSY") break;
       if (attempt < 2) await delay(200);
     }
+    if (limit && result?.ok !== true) return withHandoff(event.sessionId, settings, result, "limit");
     return result;
   }
   async function probe(sessionId) {
@@ -175,9 +189,12 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     const telemetry = await readTelemetry(sessionId) || {};
     const control = await controlOf(sessionId);
     const count = countOf(telemetry, control);
-    if (!contextDue(telemetry, settings, control) && !limitDue(telemetry, settings, control) && !(count !== null && count >= settings.threshold)) return;
-    return compact(sessionId, { expectedSignature: signature(settings) });
+    const limit = limitDue(telemetry, settings, control);
+    if (!contextDue(telemetry, settings, control) && !limit && !(count !== null && count >= settings.threshold)) return;
+    const result = await compact(sessionId, { expectedSignature: signature(settings) });
+    if (limit && result?.ok !== true) return withHandoff(sessionId, settings, result, "limit");
+    return result;
   }
-  return { snapshot, compact, probe, onTurnEnded, dispose() { disposed = true; } };
+  return { snapshot, compact, probe, onTurnEnded, invalidate(sessionId) { cache.delete(sessionId); }, dispose() { disposed = true; } };
 }
 module.exports = { createSystemEngine, countOf, contextDue, errorInfo };
