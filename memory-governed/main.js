@@ -24,6 +24,8 @@ const MAX_RECORDS = 200;
 const MAX_HISTORY = 100;
 /** 单条记忆文本上限（与 SEP 的 text max 2000 对齐） */
 const MAX_TEXT = 2000;
+/** 原文证据上限，与工具声明保持一致 */
+const MAX_EVIDENCE = 600;
 /** 召回返回的条目数上限 */
 const MAX_RECALL = 5;
 /** 召回上下文总字符预算（与 SEP 的 4500 对齐） */
@@ -33,12 +35,9 @@ const KEY_STATE = "memoryState";
 const CATEGORIES = ["preference", "personal", "goal", "task", "project", "temporary"];
 const LONG_TERM = new Set(["preference", "personal", "goal"]);
 
-/**
- * 隐私黑名单 —— 与 SEP 的 privateText 语义一致。
- * 用户明确说「不要记住」，或内容明显是凭据，一律拒绝写入。
- */
-const PRIVATE_TEXT =
-  /不要记住|别记住|不要保存|不必记住|do not (?:remember|store)|don['’]t (?:remember|store)|\b(?:api[ _-]?key|password|secret[ _-]?key|access[ _-]?token)\b|密码|密钥|sk-[a-z0-9_-]{16,}/i;
+/** 禁止保存的用户意愿与凭据分开判断：撤回请求可以包含「不要记住」。 */
+const NO_STORE = /不要记住|别记住|不要保存|不必记住|do not (?:remember|store)|don['’]t (?:remember|store)/i;
+const PRIVATE_TEXT = /\b(?:api[ _-]?key|password|secret[ _-]?key|access[ _-]?token)\b|密码|密钥|sk-[a-z0-9_-]{16,}/i;
 
 /**
  * 证据安全 —— 与 SEP 的 evidenceSafe 语义一致。
@@ -60,78 +59,128 @@ function newId() {
   return "m_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 10);
 }
 
-/**
- * 项目作用域解析 —— 本插件的隔离基础。
- *
- * 记忆必须按项目隔离，否则在 A 项目存的偏好会在 B 项目被召回（串读）。
- * 作用域键取自宿主 `pi.workspace.get()` 返回的规范化项目路径：
- *   宿主实现为 pluginWorkspaceInfo(path) → { path, name, ...roots }
- * 路径归一化（统一分隔符 + 小写）后作键，避免同一目录的两种写法分成两份记忆。
- *
- * 无工作区时（例如临时会话）返回一个显式的 global 作用域，而不是静默共用某个项目。
- *
- * ⚠️ 这里**刻意不做任何缓存**。
- * 插件进程是跨工作区共享的单例：一旦把作用域缓存在模块级变量里，
- * 用户切换项目后它不会重新解析，于是新项目会读到旧项目的记忆。
- * 这是实测踩到的真实缺陷（v0.2.0），不是理论风险。
- * 每次调用重新询问宿主的成本只是一次 IPC，远低于串读的代价。
- */
+/** 每次工具调用只解析一次作用域，后续所有读取与写入共用该快照。 */
 async function currentScope() {
+  let workspace;
   try {
-    const workspace = await pi.workspace.get();
-    const rawPath = workspace?.path;
-    if (typeof rawPath === "string" && rawPath.trim()) {
-      const key = rawPath.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-      const name = typeof workspace?.name === "string" && workspace.name ? workspace.name : key.split("/").pop();
-      return {
-        key,
-        name,
-        kind: "project",
-        ...(workspace?.projectId !== undefined ? { projectId: workspace.projectId } : {}),
-      };
+    workspace = await pi.workspace.get();
+  } catch {
+    throw memoryError("MEMORY_SCOPE_UNAVAILABLE", "无法读取工作区，已停止操作以避免写入错误项目。");
+  }
+  if (workspace == null) return { key: "__global__", name: "（无工作区）", kind: "global" };
+  const rawPath = workspace.path;
+  if (typeof rawPath !== "string" || !rawPath.trim()) {
+    throw memoryError("MEMORY_SCOPE_UNAVAILABLE", "工作区路径无效，无法确定记忆归属。");
+  }
+  const windowsPath = /^[a-z]:[\\/]|^\\\\|^\/\//i.test(rawPath);
+  let key = rawPath.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+  if (/^[a-z]:$/i.test(key)) key += "/";
+  if (windowsPath) key = key.toLowerCase();
+  return { key, name: workspace.name || key.split("/").pop() || key, kind: "project" };
+}
+
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const owns = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+
+function memoryError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+let loaded = false;
+let lifecycleGeneration = 0;
+function checkCancelled(operation) {
+  if (!loaded || operation?.signal?.aborted ||
+    (operation?.generation !== undefined && operation.generation !== lifecycleGeneration)) {
+    throw memoryError("MEMORY_CANCELLED", "调用已取消或插件已卸载，未提交记忆修改。");
+  }
+}
+
+async function readSettings() {
+  let settings;
+  try {
+    settings = await pi.plugin.getSettings();
+  } catch {
+    throw memoryError("MEMORY_STORAGE_UNAVAILABLE", "无法读取记忆设置，请稍后重试。");
+  }
+  if (!isObject(settings)) throw memoryError("MEMORY_STATE_INVALID", "插件设置格式无效，已停止操作。");
+  const all = settings[KEY_STATE];
+  if (all !== undefined && (!isObject(all) || all.version !== 2 || !isObject(all.scopes))) {
+    throw memoryError("MEMORY_STATE_INVALID", "记忆存储格式或版本无效，已保留原数据。");
+  }
+  // 旧版去尾斜杠后把盘符根目录存为 e:，POSIX 根目录存为空键。
+  // 仅在返回的设置快照中归一化，下一次成功修改时才持久化。
+  if (all) {
+    for (const legacyKey of Object.keys(all.scopes)) {
+      const canonicalKey = legacyKey === "" ? "/" : /^[a-z]:$/i.test(legacyKey) ? legacyKey.toLowerCase() + "/" : legacyKey;
+      if (canonicalKey === legacyKey) continue;
+      const legacy = stateFor(settings, legacyKey);
+      const current = stateFor(settings, canonicalKey);
+      const byId = new Map();
+      for (const record of [...current.records, ...legacy.records]) {
+        const normalizedRecord = { ...record, scope: canonicalKey };
+        const existing = byId.get(record.id);
+        if (existing && JSON.stringify(existing) !== JSON.stringify(normalizedRecord)) {
+          throw memoryError("MEMORY_STATE_INVALID", "旧新根目录记忆存在同 ID 冲突，已保留原数据。");
+        }
+        byId.set(record.id, normalizedRecord);
+      }
+      all.scopes[canonicalKey] = { ...all.scopes[legacyKey], ...all.scopes[canonicalKey], records: [...byId.values()] };
+      delete all.scopes[legacyKey];
     }
-  } catch {
-    /* 落到 global */
   }
-  return { key: "__global__", name: "（无工作区）", kind: "global" };
+  return settings;
 }
 
-/** 读取指定作用域的记忆状态；任何异常都返回空状态，不抛出。 */
-async function readStateFor(scopeKey) {
+function stateFor(settings, scopeKey) {
+  const scopes = settings[KEY_STATE]?.scopes ?? {};
+  if (!owns(scopes, scopeKey)) return { records: [], settings };
+  const bucket = scopes[scopeKey];
+  if (!isObject(bucket) || !Array.isArray(bucket.records) || bucket.records.some((r) =>
+    !isObject(r) || typeof r.id !== "string" || typeof r.text !== "string" ||
+    typeof r.semanticKey !== "string" || !["confirmed", "candidate", "revoked"].includes(r.status) ||
+    !Number.isInteger(r.revision) || r.revision < 1 || !Array.isArray(r.history)
+  )) {
+    throw memoryError("MEMORY_STATE_INVALID", "项目记忆格式无效，已保留原数据。");
+  }
+  return { records: bucket.records, settings };
+}
+
+async function readState(operation) {
+  return stateFor(await readSettings(), operation.scope.key);
+}
+
+/** 所有修改经同一队列串行提交，防止全量 setSettings 丢失其它调用的更新。 */
+let mutationQueue = Promise.resolve();
+function enqueueMutation(run) {
+  const result = mutationQueue.then(run);
+  mutationQueue = result.catch(() => {});
+  return result;
+}
+
+async function persistSettings(settings, scopes, operation) {
+  checkCancelled(operation);
   try {
-    const settings = await pi.plugin.getSettings();
-    const all = settings?.[KEY_STATE];
-    if (!all || typeof all !== "object") return { version: 2, records: [] };
-    const bucket = all.scopes?.[scopeKey];
-    if (!bucket || !Array.isArray(bucket.records)) return { version: 2, records: [] };
-    return { version: 2, records: bucket.records };
+    await pi.plugin.setSettings({ ...settings, [KEY_STATE]: { version: 2, scopes } });
   } catch {
-    return { version: 2, records: [] };
+    throw memoryError("MEMORY_STORAGE_UNAVAILABLE", "无法保存记忆设置，请重新读取状态后再操作。");
   }
 }
 
-/** 读取**当前项目**的记忆状态 */
-async function readState() {
-  const scope = await currentScope();
-  return readStateFor(scope.key);
+async function writeState(state, operation) {
+  const scopes = { ...state.settings[KEY_STATE]?.scopes };
+  scopes[operation.scope.key] = { records: state.records, updatedAt: new Date().toISOString() };
+  await persistSettings(state.settings, scopes, operation);
 }
 
-/** 写回指定作用域，保留其它项目与其它设置键（setSettings 是全量覆盖）。 */
-async function writeStateFor(scopeKey, state) {
-  const settings = (await pi.plugin.getSettings()) ?? {};
-  const all = settings?.[KEY_STATE];
-  const scopes = all && typeof all === "object" && all.scopes && typeof all.scopes === "object" ? all.scopes : {};
-  scopes[scopeKey] = { records: state.records, updatedAt: new Date().toISOString() };
-  await pi.plugin.setSettings({
-    ...settings,
-    [KEY_STATE]: { version: 2, scopes },
-  });
-}
-
-/** 写回**当前项目**的记忆状态 */
-async function writeState(state) {
-  const scope = await currentScope();
-  await writeStateFor(scope.key, state);
+/** 保存、修订与迁移共用同一组墓碑和重复检查，避免从其它入口绕过。 */
+function checkIdentity(records, text, semanticKey, excludedId) {
+  const others = records.filter((r) => r.id !== excludedId);
+  const tombstone = others.find((r) => r.status === "revoked" &&
+    (normalize(r.semanticKey) === normalize(semanticKey) || normalize(r.text) === normalize(text)));
+  if (tombstone) return fail("MEMORY_REVOKED", `该内容已撤回（id=${tombstone.id}），墓碑阻止重新写入。`);
+  const duplicate = others.find((r) => r.status !== "revoked" && normalize(r.text) === normalize(text));
+  if (duplicate) return fail("MEMORY_DUPLICATE", `已有等价条目（id=${duplicate.id}），未写入。`);
+  return null;
 }
 
 /** 分层：L3 = 长期（preference/personal/goal），L2 = 项目内（task/project/temporary） */
@@ -160,7 +209,7 @@ async function sha256(value) {
 
 /** 纯 JS SHA-256（无依赖，用于 WebCrypto 缺失时） */
 function sha256Fallback(text) {
-  const utf8 = unescape(encodeURIComponent(text));
+  const bytes = [...new TextEncoder().encode(text)];
   const K = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -172,7 +221,6 @@ function sha256Fallback(text) {
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
   ];
   let h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-  const bytes = [...utf8].map((c) => c.charCodeAt(0));
   const bitLen = bytes.length * 8;
   bytes.push(0x80);
   while (bytes.length % 64 !== 56) bytes.push(0);
@@ -217,13 +265,16 @@ function sha256Fallback(text) {
  *
  * 任何一步不满足都返回明确错误，绝不「放行」。
  */
-async function verifyEvidence({ evidence, text }) {
+async function verifyEvidence({ evidence, text, withdrawal = false }, operation) {
   if (typeof evidence !== "string" || !evidence.trim()) {
     return { ok: false, code: "MEMORY_EVIDENCE_MISSING", message: "缺少 evidence（必须是用户原话片段）。" };
   }
   const trimmed = evidence.trim();
   if (trimmed.length < 4) {
     return { ok: false, code: "MEMORY_EVIDENCE_TOO_SHORT", message: "evidence 至少 4 个字符，否则无法定位来源。" };
+  }
+  if (trimmed.length > MAX_EVIDENCE) {
+    return fail("MEMORY_EVIDENCE_TOO_LONG", `evidence 超过 ${MAX_EVIDENCE} 字符。`);
   }
 
   let llm;
@@ -237,6 +288,10 @@ async function verifyEvidence({ evidence, text }) {
         "无法读取当前会话上下文（该 API 仅在工具执行期间可用）：" + String(error?.message ?? error),
     };
   }
+  checkCancelled(operation);
+  if (operation?.sessionId && llm?.sessionId !== operation.sessionId) {
+    return fail("MEMORY_CONTEXT_MISMATCH", "证据上下文与工具调用会话不一致，已拒绝修改。");
+  }
 
   const messages = Array.isArray(llm?.messages) ? llm.messages : [];
   const userMessages = messages.filter((m) => m?.role === "user" && typeof m?.content === "string");
@@ -248,7 +303,7 @@ async function verifyEvidence({ evidence, text }) {
     };
   }
 
-  const host = userMessages.find((m) => m.content.includes(trimmed));
+  const host = [...userMessages].reverse().find((m) => m.content.includes(trimmed));
   if (!host) {
     return {
       ok: false,
@@ -259,7 +314,8 @@ async function verifyEvidence({ evidence, text }) {
     };
   }
 
-  if (PRIVATE_TEXT.test(trimmed) || PRIVATE_TEXT.test(String(text ?? ""))) {
+  if (PRIVATE_TEXT.test(trimmed) || PRIVATE_TEXT.test(String(text ?? "")) ||
+    (!withdrawal && (NO_STORE.test(host.content) || NO_STORE.test(String(text ?? ""))))) {
     return { ok: false, code: "MEMORY_PRIVATE_CONTENT", message: "内容命中隐私黑名单（凭据或明确要求不要记住）。" };
   }
   if (EVIDENCE_UNSAFE.test(trimmed) || EVIDENCE_UNSAFE.test(String(text ?? ""))) {
@@ -281,7 +337,7 @@ async function verifyEvidence({ evidence, text }) {
  *   - assertion=inferred，或与同 semanticKey 的 confirmed 条目冲突 → candidate
  *   - assertion=explicit 且无冲突 → confirmed
  */
-async function saveMemory(args) {
+async function saveMemory(args, operation) {
   const text = String(args?.text ?? "").trim();
   if (!text) return fail("MEMORY_TEXT_REQUIRED", "text 不能为空。");
   if (text.length > MAX_TEXT) return fail("MEMORY_TEXT_TOO_LONG", `text 超过 ${MAX_TEXT} 字符。`);
@@ -289,29 +345,15 @@ async function saveMemory(args) {
   const evidenceCheck = await verifyEvidence({
     evidence: args?.evidence,
     text,
-  });
+  }, operation);
   if (!evidenceCheck.ok) return fail(evidenceCheck.code, evidenceCheck.message);
 
-  const state = await readState();
+  const state = await readState(operation);
   const { layer, category } = classify(args?.category);
   const semanticKey = normalize(args?.semanticKey ?? `${category}:${text}`);
 
-  // 墓碑优先：撤回是比「重复」更强的信号，先判它才能给出准确原因。
-  const tombstone = state.records.find(
-    (r) => r.status === "revoked" && (normalize(r.semanticKey) === semanticKey || normalize(r.text) === normalize(text))
-  );
-  if (tombstone) {
-    return fail(
-      "MEMORY_REVOKED",
-      `该内容已被撤回（id=${tombstone.id}），墓碑阻止重新写入。如需恢复请显式修订。`
-    );
-  }
-
-  // 重复检查：排除已撤回记录（它们由上一条分支处理）
-  const duplicate = state.records.find((r) => r.status !== "revoked" && normalize(r.text) === normalize(text));
-  if (duplicate) {
-    return fail("MEMORY_DUPLICATE", `已有等价条目（id=${duplicate.id}），未写入。`);
-  }
+  const identityError = checkIdentity(state.records, text, semanticKey);
+  if (identityError) return identityError;
 
   if (state.records.length >= MAX_RECORDS) {
     return fail("MEMORY_LIMIT", `记忆条目已达上限 ${MAX_RECORDS} 条。`);
@@ -321,7 +363,7 @@ async function saveMemory(args) {
   const inferred = args?.assertion === "inferred";
   const status = previous || inferred ? "candidate" : "confirmed";
 
-  const scope = await currentScope();
+  const scope = operation.scope;
   const now = new Date().toISOString();
   const record = {
     id: newId(),
@@ -345,7 +387,7 @@ async function saveMemory(args) {
   };
 
   state.records.push(record);
-  await writeState(state);
+  await writeState(state, operation);
 
   return ok({
     id: record.id,
@@ -366,7 +408,7 @@ async function saveMemory(args) {
 }
 
 /** 修订既有条目；用 expectedRevision 做乐观锁。 */
-async function reviseMemory(args) {
+async function reviseMemory(args, operation) {
   const id = String(args?.id ?? "");
   const expectedRevision = Number(args?.expectedRevision);
   const text = String(args?.text ?? "").trim();
@@ -381,10 +423,10 @@ async function reviseMemory(args) {
   const evidenceCheck = await verifyEvidence({
     evidence: args?.evidence,
     text,
-  });
+  }, operation);
   if (!evidenceCheck.ok) return fail(evidenceCheck.code, evidenceCheck.message);
 
-  const state = await readState();
+  const state = await readState(operation);
   const record = state.records.find((r) => r.id === id);
   if (!record) return fail("MEMORY_NOT_FOUND", `未找到 id=${id}。`);
   if (record.status === "revoked") {
@@ -399,6 +441,14 @@ async function reviseMemory(args) {
   }
   if (record.history.length >= MAX_HISTORY) {
     return fail("MEMORY_REVISION_LIMIT", `该条目历史已达上限 ${MAX_HISTORY} 条。`);
+  }
+  const identityError = checkIdentity(state.records, text, record.semanticKey, id);
+  if (identityError) return identityError;
+  const conflict = state.records.find((r) => r.id !== id && r.status === "confirmed" &&
+    normalize(r.semanticKey) === normalize(record.semanticKey));
+  const nextStatus = args?.status ?? record.status;
+  if (conflict && nextStatus === "confirmed") {
+    return fail("MEMORY_CONFLICT", `同语义键已有确认条目（id=${conflict.id}），请先解决冲突。`);
   }
 
   // 归档旧版本
@@ -418,13 +468,16 @@ async function reviseMemory(args) {
   if (args?.status === "confirmed" || args?.status === "candidate") {
     record.status = args.status;
   }
+  if (conflict) record.conflictsWith = conflict.id;
+  else delete record.conflictsWith;
+  if (record.status === "confirmed") record.assertion = "explicit";
 
-  await writeState(state);
+  await writeState(state, operation);
   return ok({ id: record.id, revision: record.revision, status: record.status, historyLength: record.history.length });
 }
 
 /** 撤回条目：保留墓碑，不清除记录。 */
-async function revokeMemory(args) {
+async function revokeMemory(args, operation) {
   const id = String(args?.id ?? "");
   const expectedRevision = Number(args?.expectedRevision);
   if (!id) return fail("MEMORY_ID_REQUIRED", "缺少 id。");
@@ -435,10 +488,11 @@ async function revokeMemory(args) {
   const evidenceCheck = await verifyEvidence({
     evidence: args?.evidence,
     text: "",
-  });
+    withdrawal: true,
+  }, operation);
   if (!evidenceCheck.ok) return fail(evidenceCheck.code, evidenceCheck.message);
 
-  const state = await readState();
+  const state = await readState(operation);
   const record = state.records.find((r) => r.id === id);
   if (!record) return fail("MEMORY_NOT_FOUND", `未找到 id=${id}。`);
   if (record.revision !== expectedRevision) {
@@ -452,14 +506,16 @@ async function revokeMemory(args) {
   }
 
   const { id: _id, createdAt: _createdAt, history: _history, ...snapshot } = record;
-  record.history.push(snapshot);
+  record.history = [...record.history, snapshot].slice(-MAX_HISTORY);
   record.status = "revoked";
   record.revision += 1;
   record.updatedAt = new Date().toISOString();
   record.revokedAt = record.updatedAt;
-  record.revokeEvidence = String(args.evidence);
+  record.revokeEvidence = String(args.evidence).trim();
+  record.revokeEvidenceHash = evidenceCheck.evidenceHash;
+  record.revokeSourceHash = evidenceCheck.sourceHash;
 
-  await writeState(state);
+  await writeState(state, operation);
   return ok({ id, status: "revoked", revision: record.revision });
 }
 
@@ -537,13 +593,13 @@ function rankBm25(docs, query, limit, tokenizer) {
     .slice(0, limit);
 }
 
-/** 召回：pinned/偏好优先 + BM25 排序，总预算受限。 */
-async function recallMemory(args) {
+/** 召回：BM25 相关性优先，偏好补位；命中与冲突候选共用预算。 */
+async function recallMemory(args, operation) {
   const query = String(args?.query ?? "").trim();
   const limit = Math.min(Math.max(Number(args?.limit) || MAX_RECALL, 1), MAX_RECALL);
   if (!query) return fail("MEMORY_QUERY_REQUIRED", "query 不能为空。");
 
-  const state = await readState();
+  const state = await readState(operation);
   const usable = state.records.filter((r) => r.status === "confirmed" && r.layer !== "L4");
 
   const pinned = usable
@@ -551,17 +607,25 @@ async function recallMemory(args) {
     .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
     .slice(0, 3);
 
+  const byId = new Map(usable.map((r) => [r.id, r]));
   const ranked = rankBm25(
     usable.map((r) => ({ id: r.id, text: `${r.text} ${r.semanticKey}` })),
     query,
-    limit,
+    usable.length,
     selectTokenizer(query)
-  ).map((hit) => usable.find((r) => r.id === hit.id));
+  ).map((hit) => byId.get(hit.id));
+  const merged = [...new Map([...ranked, ...pinned].map((r) => [r.id, r])).values()];
 
-  const merged = [...new Map([...pinned, ...ranked].filter(Boolean).map((r) => [r.id, r])).values()];
-
-  let remaining = RECALL_BUDGET;
   const hits = [];
+  const pending = [];
+  let remaining = RECALL_BUDGET - JSON.stringify({ hits, pending }).length;
+  function appendWithinBudget(list, item) {
+    const size = JSON.stringify(item).length + (list.length ? 1 : 0);
+    if (size > remaining) return false;
+    remaining -= size;
+    list.push(item);
+    return true;
+  }
   for (const r of merged) {
     const item = {
       id: r.id,
@@ -571,23 +635,21 @@ async function recallMemory(args) {
       revision: r.revision,
       updatedAt: r.updatedAt,
     };
-    const size = JSON.stringify(item).length;
-    if (size > remaining) continue;
-    remaining -= size;
-    hits.push(item);
+    appendWithinBudget(hits, item);
     if (hits.length >= limit) break;
   }
 
-  // 冲突候选也一并报出，让模型知道有未确认项
-  const pending = state.records
-    .filter((r) => r.status === "candidate" && r.conflictsWith)
-    .slice(0, 2)
-    .map((r) => ({ id: r.id, text: r.text, conflictsWith: r.conflictsWith }));
+  const candidates = state.records.filter((r) => r.status === "candidate" && r.conflictsWith);
+  for (const r of candidates) {
+    if (pending.length >= 2) break;
+    appendWithinBudget(pending, { id: r.id, text: r.text, conflictsWith: r.conflictsWith });
+  }
 
   return ok({
     query,
     hits,
     pending,
+    pendingOmitted: candidates.length - pending.length,
     total: state.records.length,
     confirmed: usable.length,
     budgetUsed: RECALL_BUDGET - remaining,
@@ -597,10 +659,10 @@ async function recallMemory(args) {
 }
 
 /** 读取单条（含历史） */
-async function getMemory(args) {
+async function getMemory(args, operation) {
   const id = String(args?.id ?? "");
   if (!id) return fail("MEMORY_ID_REQUIRED", "缺少 id。");
-  const state = await readState();
+  const state = await readState(operation);
   const record = state.records.find((r) => r.id === id);
   if (!record) return fail("MEMORY_NOT_FOUND", `未找到 id=${id}。`);
 
@@ -617,6 +679,14 @@ async function getMemory(args) {
       updatedAt: record.updatedAt,
       semanticKey: record.semanticKey,
       evidence: record.evidence,
+      evidenceHash: record.evidenceHash,
+      sourceHash: record.sourceHash,
+      scope: record.scope,
+      ...(record.revokeEvidence ? {
+        revokeEvidence: record.revokeEvidence,
+        revokeEvidenceHash: record.revokeEvidenceHash,
+        revokeSourceHash: record.revokeSourceHash,
+      } : {}),
       ...(record.conflictsWith ? { conflictsWith: record.conflictsWith } : {}),
       ...(record.revokedAt ? { revokedAt: record.revokedAt } : {}),
     },
@@ -631,9 +701,9 @@ async function getMemory(args) {
 }
 
 /** 导出全部（分页） */
-async function exportMemory(args) {
+async function exportMemory(args, operation) {
   const offset = Math.max(Number(args?.offset) || 0, 0);
-  const state = await readState();
+  const state = await readState(operation);
   const page = state.records.slice(offset, offset + 20).map((r) => ({
     id: r.id,
     text: r.text,
@@ -647,15 +717,15 @@ async function exportMemory(args) {
 }
 
 /** 统计 */
-async function statusMemory() {
-  const state = await readState();
+async function statusMemory(_args, operation) {
+  const state = await readState(operation);
   const byStatus = {};
   const byCategory = {};
   for (const r of state.records) {
     byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
     byCategory[r.category] = (byCategory[r.category] ?? 0) + 1;
   }
-  const scope = await currentScope();
+  const scope = operation.scope;
   return ok({
     total: state.records.length,
     limit: MAX_RECORDS,
@@ -672,14 +742,14 @@ async function statusMemory() {
  *
  * list  ：列出所有项目各有多少条记忆（不返回记忆正文，避免跨项目泄漏）
  * current：当前项目的作用域信息
- * move  ：把当前项目的一条记忆迁移到另一个项目（显式、需确认）
+ * move  ：把当前项目的一条记忆迁移到另一个已有项目（显式操作）
  */
-async function scopeMemory(args) {
+async function scopeMemory(args, operation) {
   const action = String(args?.action ?? "current");
-  const scope = await currentScope();
+  const scope = operation.scope;
 
   if (action === "current") {
-    const state = await readState();
+    const state = await readState(operation);
     return ok({
       scope: { key: scope.key, name: scope.name, kind: scope.kind },
       recordCount: state.records.length,
@@ -691,11 +761,10 @@ async function scopeMemory(args) {
   }
 
   if (action === "list") {
-    const settings = (await pi.plugin.getSettings()) ?? {};
-    const all = settings?.[KEY_STATE];
-    const scopes = all?.scopes && typeof all.scopes === "object" ? all.scopes : {};
+    const settings = await readSettings();
+    const scopes = settings[KEY_STATE]?.scopes ?? {};
     const entries = Object.entries(scopes).map(([key, bucket]) => {
-      const records = Array.isArray(bucket?.records) ? bucket.records : [];
+      const { records } = stateFor(settings, key);
       return {
         scopeKey: key,
         scopeName: key === "__global__" ? "（无工作区）" : key.split("/").pop(),
@@ -724,33 +793,42 @@ async function scopeMemory(args) {
     if (!targetScope) return fail("MEMORY_TARGET_REQUIRED", "move 需要 targetScope（用 list 查看可用的 scopeKey）。");
     if (targetScope === scope.key) return fail("MEMORY_TARGET_SAME", "目标作用域与当前相同。");
 
-    const settings = (await pi.plugin.getSettings()) ?? {};
-    const all = settings?.[KEY_STATE];
-    const scopes = all?.scopes && typeof all.scopes === "object" ? all.scopes : {};
-    const source = scopes[scope.key];
-    if (!source || !Array.isArray(source.records)) {
-      return fail("MEMORY_SCOPE_EMPTY", "当前项目没有记忆。");
-    }
+    const settings = await readSettings();
+    const scopes = { ...settings[KEY_STATE]?.scopes };
+    const source = stateFor(settings, scope.key);
+    if (!source.records.length) return fail("MEMORY_SCOPE_EMPTY", "当前项目没有记忆。");
     const index = source.records.findIndex((r) => r.id === id);
     if (index < 0) return fail("MEMORY_NOT_FOUND", `当前项目未找到 id=${id}。`);
-
-    const target = scopes[targetScope];
-    if (target && Array.isArray(target.records) && target.records.length >= MAX_RECORDS) {
-      return fail("MEMORY_LIMIT", `目标项目已达上限 ${MAX_RECORDS} 条。`);
+    if (!owns(scopes, targetScope)) return fail("MEMORY_TARGET_NOT_FOUND", "目标作用域不存在，请使用 list 返回的 scopeKey。");
+    const target = stateFor(settings, targetScope);
+    const record = source.records[index];
+    if (args.expectedRevision !== undefined && (!Number.isInteger(args.expectedRevision) || args.expectedRevision < 1)) {
+      return fail("MEMORY_REVISION_REQUIRED", "expectedRevision 必须是正整数。");
     }
+    if (args.expectedRevision !== undefined && record.revision !== args.expectedRevision) {
+      return fail("REVISION_CONFLICT", `当前 revision 为 ${record.revision}，请重新读取后迁移。`);
+    }
+    if (record.status === "revoked") return fail("MEMORY_REVOKED", "撤回墓碑必须保留在原项目，不能迁移。");
+    if (target.records.length >= MAX_RECORDS) return fail("MEMORY_LIMIT", `目标项目已达上限 ${MAX_RECORDS} 条。`);
+    if (target.records.some((r) => r.id === id)) return fail("MEMORY_DUPLICATE", "目标项目已存在相同 id。");
+    const identityError = checkIdentity(target.records, record.text, record.semanticKey);
+    if (identityError) return identityError;
+    const conflict = target.records.find((r) => r.status === "confirmed" && normalize(r.semanticKey) === normalize(record.semanticKey));
+    if (conflict) return fail("MEMORY_CONFLICT", `目标项目已有同语义键的确认条目（id=${conflict.id}）。`);
+    if (record.history.length >= MAX_HISTORY) return fail("MEMORY_REVISION_LIMIT", `该条目历史已达上限 ${MAX_HISTORY} 条。`);
 
-    const [record] = source.records.splice(index, 1);
+    const { id: _id, createdAt: _createdAt, history: _history, ...snapshot } = record;
+    record.history.push(snapshot);
+    source.records.splice(index, 1);
     record.scope = targetScope;
     record.scopeName = targetScope === "__global__" ? "（无工作区）" : targetScope.split("/").pop();
     record.updatedAt = new Date().toISOString();
-    scopes[targetScope] = {
-      records: [...(target?.records ?? []), record],
-      updatedAt: record.updatedAt,
-    };
+    record.revision += 1;
+    delete record.conflictsWith;
+    scopes[targetScope] = { records: [...target.records, record], updatedAt: record.updatedAt };
     scopes[scope.key] = { records: source.records, updatedAt: record.updatedAt };
-    await pi.plugin.setSettings({ ...settings, [KEY_STATE]: { version: 2, scopes } });
-
-    return ok({ moved: id, from: scope.key, to: targetScope, text: record.text });
+    await persistSettings(settings, scopes, operation);
+    return ok({ moved: id, from: scope.key, to: targetScope, revision: record.revision, text: record.text });
   }
 
   return fail("MEMORY_SCOPE_ACTION", "action 必须是 current / list / move 之一。");
@@ -782,7 +860,6 @@ const TOOL_DEFS = [
       additionalProperties: false,
       properties: {
         text: { type: "string", description: "The memory, in the user's language. Max 2000 chars." },
-        evidence: { type: "string", description: "A verbatim substring of the referenced user message. Max 600 chars." },
         evidence: { type: "string", description: "A verbatim substring of a user message in the current conversation. At least 4 chars, max 600." },
         category: {
           type: "string",
@@ -809,7 +886,6 @@ const TOOL_DEFS = [
         id: { type: "string" },
         expectedRevision: { type: "integer", minimum: 1 },
         text: { type: "string" },
-        evidence: { type: "string" },
         evidence: { type: "string", description: "Verbatim quote from a user message justifying this correction." },
         category: { type: "string", enum: CATEGORIES },
         status: { type: "string", enum: ["candidate", "confirmed"] },
@@ -830,7 +906,6 @@ const TOOL_DEFS = [
       properties: {
         id: { type: "string" },
         expectedRevision: { type: "integer", minimum: 1 },
-        evidence: { type: "string" },
         evidence: { type: "string", description: "Verbatim quote of the user's withdrawal request." },
       },
       required: ["id", "expectedRevision", "evidence"],
@@ -901,21 +976,46 @@ const TOOL_DEFS = [
       additionalProperties: false,
       properties: {
         action: { type: "string", enum: ["current", "list", "move"] },
-        id: { type: "string", description: "Required for action=move." },
-        targetScope: { type: "string", description: "Required for action=move; a scopeKey from action=list." },
+        id: { type: "string", description: "For move only: the memory id to relocate." },
+        targetScope: { type: "string", description: "For move only: the destination scope key, as reported by action=list." },
+        expectedRevision: { type: "integer", minimum: 1, description: "For move only: optional optimistic lock; read the memory first." },
       },
+      required: ["action"],
     },
     execute: scopeMemory,
   },
 ];
 
 async function onLoad() {
+  loaded = true;
+  lifecycleGeneration += 1;
   for (const def of TOOL_DEFS) {
-    await pi.agent.registerTool(def);
+    await pi.agent.registerTool({
+      ...def,
+      execute: async (args, ctx = {}) => {
+        try {
+          checkCancelled(ctx);
+          const generation = lifecycleGeneration;
+          const operation = { scope: await currentScope(), signal: ctx.signal, sessionId: ctx.sessionId, generation };
+          const run = async () => {
+            checkCancelled(operation);
+            return def.execute(args, operation);
+          };
+          const mutating = ["memory_save", "memory_revise", "memory_revoke"].includes(def.name) ||
+            (def.name === "memory_scope" && args?.action === "move");
+          return await (mutating ? enqueueMutation(run) : run());
+        } catch (error) {
+          return typeof error?.code === "string" && error.code.startsWith("MEMORY_")
+            ? fail(error.code, error.message)
+            : fail("MEMORY_OPERATION_FAILED", "记忆操作失败，请检查插件状态后重试。");
+        }
+      },
+    });
   }
 }
 
 async function onUnload() {
+  loaded = false;
   for (const def of TOOL_DEFS) {
     try {
       await pi.agent.unregisterTool(def.name);

@@ -43,7 +43,7 @@ globalThis.pi = {
   },
 };
 
-const mod = require(path.join(__dirname, "main.js"));
+const mod = require(path.join(__dirname, "..", "main.js"));
 
 /**
  * 切换工作区。

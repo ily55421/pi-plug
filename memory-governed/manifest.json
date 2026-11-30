@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.memory-governed",
   "name": "治理记忆",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "证据绑定记忆：每条记忆都必须引用用户原话片段才能写入，支持候选/确认状态机、revision 乐观锁与撤回墓碑。**记忆按项目路径隔离**，切换项目不会串读。治理范式移植自 DSH-SEP。",
   "i18n": {
     "en": {
@@ -213,6 +213,35 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {}
+        }
+      },
+      {
+        "name": "memory_scope",
+        "description": "Inspect and manage per-project memory isolation. action=current reports which project scope the memories belong to; action=list lists every project that has memories (counts only, never memory text, so nothing leaks across projects); action=move relocates one memory from the current project to another (explicit, requires id and targetScope).",
+        "risk": "low",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": ["current", "list", "move"]
+            },
+            "id": {
+              "type": "string",
+              "description": "For move only: the memory id to relocate."
+            },
+            "targetScope": {
+              "type": "string",
+              "description": "For move only: the destination scope key, as reported by action=list."
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "For move only: optional optimistic lock; read the memory first."
+            }
+          },
+          "required": ["action"]
         }
       }
     ],

@@ -1,0 +1,4 @@
+# 本地生成的安装包和工具输出
+/dist/
+/Temp/
+/node_modules/
