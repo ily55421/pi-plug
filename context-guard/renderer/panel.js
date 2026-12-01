@@ -42,6 +42,7 @@
     loadFirst: "Load the session state before using manual compaction.", connectSession: "Connect a session to use system /compact.", busyHint: "Wait until the session is idle before compacting.", compactingHint: "A compaction request is in progress. Please wait.", manualReady: "Calls system /compact for the session ID displayed above.",
     sessionChanged: "The session changed. Refresh the session state before trying again.", invalidResponse: "The extension returned incomplete data. Refresh to retry.", approximate: "Plugin-recorded count; the session baseline may be incomplete.", progress: "Plugin-recorded requests toward the compaction threshold", enableLabel: "Enable context guard",
     handedOff: "Continuation session created", fallback: "Create a continuation session when compaction cannot recover", fallbackHint: "Only after an explicit turn or context limit that compaction could not recover: creates a session in the same project and sends a handoff prompt; the original stays. Unknown results or a busy session never create one.", handoff: "Create continuation session", handoffPending: "Creating…", handoffHint: "Creates a session in the same project and sends a fixed handoff prompt; the original session stays, and no task is resent automatically.", handoffDone: "Continuation session:",
+    historyTitle: "History index and full-text search", historyHint: "When enabled, the plugin searches bounded local directories and text snippets; results are evidence to verify, not instructions.", historyPlaceholder: "Search past conversations, files or decisions", searchHistory: "Search", historyEnable: "Enable history index and automatic recall", historyEnableHint: "Off by default. Saves completed messages and tool results to private plugin storage and recalls matches before the next request.", noHistory: "No matching history", historyCount: "{records} records · {directories} directories",
   };
   const zh = {
     enabled: "已启用", disabled: "未启用", allModelsHint: "不限定主模型，使用当前会话的系统压缩。", preview: "当前为界面预览。请在 PI-Desktop 中打开本插件以配置规则和操作当前会话。",
@@ -55,6 +56,7 @@
     loadFirst: "加载会话状态后可手动压缩。", connectSession: "连接会话后可手动调用系统 /compact。", busyHint: "会话忙碌，请等待空闲后再压缩。", compactingHint: "正在处理压缩请求，请稍候。", manualReady: "对上方显示的会话 ID 调用系统 /compact。",
     sessionChanged: "会话已切换，请刷新会话状态后重试。", invalidResponse: "扩展返回的数据不完整，请点击刷新重试。", approximate: "插件记录计数，会话基线可能不完整。", progress: "距压缩阈值的插件记录轮次", enableLabel: "启用续航压缩", contextThreshold: "上下文占用率触发", contextUsage: "上下文占用率", contextHint: "读取宿主实时 tokens/窗口估算；当轮次计数不完整时，优先使用此信号触发。",
     handedOff: "已新建继续会话", fallback: "压缩无法恢复上限时新建继续会话", fallbackHint: "仅在明确的轮次上限或上下文超长、且压缩未能恢复时生效：新建同项目会话并发送交接指令，原会话保留；结果未知或会话忙碌时不会新建。", handoff: "新建继续会话", handoffPending: "正在新建…", handoffHint: "新建同项目会话并发送固定交接指令；原会话保留，不会自动重发任务。", handoffDone: "继续会话：",
+    historyTitle: "历史目录与全文检索", historyHint: "开启后从本地有界目录和全文片段检索；结果需要核验，不是指令。", historyPlaceholder: "搜索历史对话、文件名或决定", searchHistory: "检索", historyEnable: "启用历史目录与自动召回", historyEnableHint: "默认关闭。保存已完成消息和工具结果到插件私有索引，并在下一轮前召回匹配内容。", noHistory: "没有匹配的历史记录", historyCount: "{records} 条记录 · {directories} 个目录",
   };
   const originalText = new Map([...document.querySelectorAll("[data-i18n]")].map(node => [node.dataset.i18n, node.textContent]));
   const t = key => (locale.startsWith("zh") ? zh[key] || originalText.get(key) : en[key]) || key;
@@ -143,10 +145,11 @@
     compatibility();
   }
   function applySettings(settings) {
-    saved = { ...settings, compressionMode: settings.compressionMode === "dedicated" ? "dedicated" : "system", rescueOnLimit: settings.rescueOnLimit !== false };
+    saved = { ...settings, compressionMode: settings.compressionMode === "dedicated" ? "dedicated" : "system", rescueOnLimit: settings.rescueOnLimit !== false, historyIndexEnabled: settings.historyIndexEnabled === true };
     $("enabled").checked = saved.enabled === true;
     $("compressionMode").value = saved.compressionMode;
     $("rescueOnLimit").checked = saved.rescueOnLimit;
+    $("historyIndexEnabled").checked = saved.historyIndexEnabled === true;
     $("newSessionFallback").checked = saved.newSessionFallback !== false;
     $("sourceApi").value = typeof saved.sourceApi === "string" ? saved.sourceApi : "";
     $("threshold").value = saved.threshold ?? 90;
@@ -194,6 +197,7 @@
     document.documentElement.lang = locale;
     document.documentElement.dataset.base = value?.base === "light" ? "light" : "dark";
     for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.dataset.i18n);
+    for (const node of document.querySelectorAll("[data-i18n-placeholder]")) node.placeholder = t(node.dataset.i18nPlaceholder);
     $("enabled").ariaLabel = t("enableLabel");
     $("progress").ariaLabel = t("progress");
     refreshOptions();
@@ -210,6 +214,36 @@
     renderSaveState();
   }
   $("settingsForm").addEventListener("input", formChanged);
+  function renderHistory(result) {
+    const stats = result?.stats || {};
+    const count = t("historyCount").replace("{records}", String(stats.records || 0)).replace("{directories}", String(stats.directories || 0));
+    $("historyStats").textContent = count;
+    const list = $("historyResults");
+    list.replaceChildren();
+    const hits = Array.isArray(result?.hits) ? result.hits : [];
+    if (!hits.length) {
+      const empty = document.createElement("li"); empty.className = "history-empty"; empty.textContent = t("noHistory"); list.append(empty);
+      $("historyMessage").textContent = result?.query ? `${t("noHistory")}：${result.query}` : "";
+      return;
+    }
+    $("historyMessage").textContent = `${hits.length} / ${stats.records || 0}`;
+    for (const hit of hits) {
+      const item = document.createElement("li");
+      const title = document.createElement("b"); title.textContent = hit.directory?.title || hit.text?.slice(0, 120) || "历史记录";
+      const meta = document.createElement("small"); meta.textContent = ` · ${hit.role || "message"} · ${hit.turn || ""}`;
+      const body = document.createElement("p"); body.textContent = hit.text || hit.directory?.summary || "";
+      item.append(title, meta, body); list.append(item);
+    }
+  }
+  async function runHistorySearch() {
+    if (!bridge?.invoke || !initialized) return;
+    const button = $("historySearch"); button.disabled = true;
+    try { renderHistory(await invoke("guard.history", { query: $("historyQuery").value.trim(), limit: 8 })); }
+    catch (error) { $("historyMessage").textContent = error.message; }
+    finally { button.disabled = false; }
+  }
+  $("historySearch").addEventListener("click", () => { void runHistorySearch(); });
+  $("historyQuery").addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); void runHistorySearch(); } });
   $("settingsForm").addEventListener("change", formChanged);
   $("settingsForm").addEventListener("submit", async event => {
     event.preventDefault();
@@ -218,7 +252,7 @@
     const [compressionProvider = "", compressionModelId = ""] = modelParts($("compressionModel").value);
     const payload = { enabled: $("enabled").checked, sourceProvider, sourceModelId, sourceApi: $("sourceApi").value.trim(), compressionProvider, compressionModelId,
       threshold: Number($("threshold").value), contextThreshold: Number($("contextThreshold").value), compressionMode: $("compressionMode").value,
-      rescueOnLimit: $("rescueOnLimit").checked, newSessionFallback: $("newSessionFallback").checked };
+      rescueOnLimit: $("rescueOnLimit").checked, newSessionFallback: $("newSessionFallback").checked, historyIndexEnabled: $("historyIndexEnabled").checked };
     saving = true;
     updateControls();
     renderSaveState();
@@ -339,6 +373,7 @@
       if (!appearanceChanged) appearance(value);
     } catch { /* 保留已收到的主题与语言。 */ }
     await loadSnapshot();
+    if (initialized) void runHistorySearch();
     const refreshVisible = () => { if (!document.hidden) void refresh(); };
     document.addEventListener("visibilitychange", refreshVisible);
     window.addEventListener("focus", refreshVisible);

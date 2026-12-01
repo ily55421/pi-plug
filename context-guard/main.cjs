@@ -3,6 +3,7 @@ const { readFile, writeFile, mkdir, rename, rm } = require("node:fs/promises");
 const { join } = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
 const { normalize, validate } = require("./config.cjs");
+const historyIndex = require("./history-index.cjs");
 const { createSystemEngine } = require("./system-engine.cjs");
 const { bindModel, createBindingResolver } = require("./provider-binding.cjs");
 const { createHandoffRunner } = require("./fallback.cjs");
@@ -38,6 +39,31 @@ async function writeJson(name, value) {
   await mkdir(dir, { recursive: true });
   try { await writeFile(temporary, JSON.stringify(value), { encoding: "utf8", mode: 0o600 }); await rename(temporary, file); }
   finally { await rm(temporary, { force: true }).catch(() => {}); }
+}
+async function readHistoryArchive() {
+  try {
+    const raw = await readFile(join(await pi.plugin.getDataPath(), "history-index.json"), "utf8");
+    if (Buffer.byteLength(raw, "utf8") > 8 * 1024 * 1024) throw Object.assign(new Error("历史索引超过大小上限。"), { code: "HISTORY_TOO_LARGE" });
+    return historyIndex.normalizeArchive(JSON.parse(raw));
+  } catch (error) {
+    if (error.code === "ENOENT") return historyIndex.emptyArchive();
+    throw Object.assign(new Error("历史索引读取失败，请刷新或重新加载插件。"), { code: error.code || "HISTORY_CORRUPT" });
+  }
+}
+async function currentScope() {
+  try {
+    const workspace = await pi.workspace?.get?.();
+    return typeof workspace?.path === "string" && workspace.path.trim() ? workspace.path.trim() : null;
+  } catch { return null; }
+}
+async function historySearch(payload = {}) {
+  const query = typeof payload.query === "string" ? payload.query.trim().slice(0, 512) : "";
+  const archive = await readHistoryArchive();
+  const scope = typeof payload.scope === "string" && payload.scope.trim() ? payload.scope.trim() : await currentScope();
+  const options = { limit: Number.isInteger(payload.limit) ? payload.limit : 8, ...(scope ? { scope } : {}) };
+  const hits = query ? historyIndex.searchArchive(archive, query, options) : [];
+  return { ok: true, query, scope: scope || null, hits, recent: historyIndex.recentDirectories(archive, { ...(scope ? { scope } : {}), limit: 8 }),
+    stats: historyIndex.stats(archive), recall: historyIndex.renderRecall(hits) };
 }
 async function capabilities() {
   if (typeof pi.desktop?.listOperations !== "function" || typeof pi.desktop?.invoke !== "function") return { available: false, message: "需要宿主提供 desktop.control 和 agent/compact 接口；仍可使用系统 /compact。" };
@@ -122,6 +148,8 @@ async function onPanelInvoke(channel, payload) {
         runtime: runtime.status === "fulfilled" ? runtime.value : { phase: "error", systemAvailable: false, message: "状态读取失败，请刷新重试。" } };
     }
     if (channel === "guard.status") return { ok: true, runtime: await runtimeStatus() };
+    if (channel === "guard.history") return await historySearch(payload);
+    if (channel === "guard.historyStats") return { ok: true, stats: historyIndex.stats(await readHistoryArchive()) };
     if (channel === "guard.handoff") {
       if (!payload || typeof payload.sessionId !== "string") throw new Error("请刷新并确认目标会话。");
       if (await activeId() !== payload.sessionId) return { ok: false, code: "SESSION_CHANGED", message: "会话已切换，请刷新后再操作；没有新建会话。" };

@@ -1,4 +1,5 @@
 import config from "../config.cjs";
+import { createHistoryHooks } from "./history.mjs";
 import { createSystemTracker } from "./system.mjs";
 const { normalize, matches, signature } = config;
 export const PLUGIN_ID = "local.context-guard";
@@ -51,10 +52,11 @@ function publicModel(model) { return model ? { provider: model.provider, id: mod
 function sessionId(ctx) { try { return ctx?.sessionManager?.getSessionId?.() || null; } catch { return null; } }
 
 // 依赖注入便于按真实事件契约测试；不调用 setModel，不更改会话绑定。
-export function registerGuard(pi, { readSettings, readState = () => ({}), readControl = () => ({}), readBinding = () => null, publish = async () => {}, now = Date.now }) {
+export function registerGuard(pi, { readSettings, readState = () => ({}), readControl = () => ({}), readBinding = () => null, publish = async () => {}, now = Date.now, readArchive = async () => ({}), writeArchive = async () => {} }) {
   const sessions = new Map();
   const autoRequests = new Map();
   const tracker = createSystemTracker({ readSettings, readState, readControl, readBinding, publish, now, isNative: nativeCapabilities, autoRequests });
+  const historyHooks = createHistoryHooks({ readSettings, readArchive, writeArchive, now });
   function stateFor(ctx) {
     const id = sessionId(ctx);
     if (typeof id !== "string" || !id) return null;
@@ -186,6 +188,14 @@ export function registerGuard(pi, { readSettings, readState = () => ({}), readCo
     },
     session_shutdown(_event, ctx) { const id = sessionId(ctx); sessions.delete(id); autoRequests.delete(id); },
   };
+  for (const [name, handler] of Object.entries(historyHooks)) {
+    const callback = (event, ctx) => {
+      const route = raw => handler(event, ctx, normalize(raw));
+      const raw = readSettings();
+      return raw?.then ? raw.then(route) : route(raw);
+    };
+    pi.on(name, callback);
+  }
   const combined = {};
   const names = new Set([...Object.keys(handlers), ...Object.keys(tracker.handlers)]);
   for (const name of names) {

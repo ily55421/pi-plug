@@ -12,7 +12,7 @@
   <main class="shell">
     <header class="topbar">
       <div class="brand"><span class="brand-icon" aria-hidden="true">↗</span><span><span data-i18n="brand">续航压缩</span> <small>CONTEXT GUARD</small></span></div>
-      <span class="version">v0.5.0</span>
+      <span class="version">v0.6.0</span>
     </header>
     <section class="hero">
       <div><p class="eyebrow">LESS CONTEXT. MORE CONTINUITY.</p><h1 data-i18n="title">让长对话，继续。</h1><p class="intro" data-i18n="intro">在右侧管理自动压缩规则，查看当前会话状态，并按需手动压缩。</p></div>
@@ -33,11 +33,14 @@
           <div class="manual-actions"><button type="button" id="compact" class="primary" disabled>立即系统压缩</button><button type="button" id="handoff" class="secondary" disabled>新建继续会话</button><p id="compactHint" class="field-note" role="status">连接会话后可手动调用系统 /compact。</p><p id="handoffHint" class="field-note" role="status"></p><p class="field-note" data-i18n="manualHint">只压缩，不发送消息。完成后可在会话中点击“继续”，不会自动重发任务；规则关闭时也可手动压缩。</p></div>
           <p class="field-note refresh-note" data-i18n="refreshHint">刷新只更新会话状态，保留未保存配置；初始化失败时可点击刷新重试加载。</p>
         </section>
+        <section class="card history-card" aria-labelledby="historyTitle"><div class="section-head"><div><p class="eyebrow">03 / HISTORY INDEX</p><h2 id="historyTitle" data-i18n="historyTitle">历史目录与全文检索</h2></div><span id="historyStats" class="badge">0 条</span></div><p class="field-note" data-i18n="historyHint">开启索引后，按关键词从本地保存的目录和全文片段中召回；结果仅供核验，不是指令。</p><div class="history-search"><input id="historyQuery" type="search" maxlength="512" data-i18n-placeholder="historyPlaceholder" placeholder="搜索历史对话、文件名或决定"><button type="button" id="historySearch" class="primary" data-i18n="searchHistory">检索</button></div><p id="historyMessage" class="field-note" role="status" aria-live="polite"></p><ol id="historyResults" class="history-results"></ol></section>
         <section class="card flow-card"><p class="eyebrow">HOW IT WORKS</p><h2 data-i18n="flow">压缩一下，接着工作。</h2><ol class="steps"><li><span>01</span><div><b data-i18n="step1">监测轮次与上下文</b><p data-i18n="step1Hint">每个模型请求与工具结果边界检查阈值，预留压缩余量。</p></div></li><li><span>02</span><div><b data-i18n="step2">在模型请求前压缩</b><p data-i18n="step2Hint">长任务无需等待结束；空闲时每 4 秒巡检补执行。</p></div></li><li><span>03</span><div><b data-i18n="step3">确认检查点</b><p data-i18n="step3Hint">工具循环由宿主接着运行；任务已停止时需点击“继续”，插件不重发任务。</p></div></li></ol></section>
       </aside>
       <form id="settingsForm" class="card settings">
         <div class="section-head"><div><p class="eyebrow">02 / RULES</p><h2 data-i18n="rules">配置续航规则</h2></div><label class="switch"><input id="enabled" type="checkbox" aria-label="启用续航压缩"><span></span></label></div>
-        <p class="muted" data-i18n="precision">默认关闭。系统模式可作用于所有主模型；指定模型时，供应商、完整模型 ID 与协议必须精确匹配。</p>
+        <label class="checkbox-row" for="historyIndexEnabled"><input id="historyIndexEnabled" type="checkbox"><span data-i18n="historyEnable">启用历史目录与自动召回</span></label>
+        <p class="field-note" data-i18n="historyEnableHint">默认关闭。开启后保存已完成消息与工具结果到插件私有索引，并在下一轮前按当前提示词召回。</p>
+        <p class="muted" data-i18n="precision">默认关闭。系统模式可作用于所有主模型；指定模型时，供应商与完整模型 ID 精确匹配，协议字段仅作记录。</p>
         <label for="compressionMode" data-i18n="mode">压缩模式</label>
         <select id="compressionMode"><option value="system" data-i18n="systemMode">系统原生压缩</option><option value="dedicated" data-i18n="dedicatedMode">独立摘要模型（高级）</option></select>
         <p id="compatibility" class="notice compatibility" role="status" hidden></p>
