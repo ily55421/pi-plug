@@ -1,5 +1,5 @@
 "use strict";
-const { normalize, systemMatches, signature, RUNTIME_VERSION } = require("./config.cjs");
+const { normalize, systemTriggerMatches, signature, RUNTIME_VERSION } = require("./config.cjs");
 const { matchingIssue } = require("./provider-binding.cjs");
 function validId(id) { return typeof id === "string" && id.length > 0 && id.length <= 512; }
 function numeric(value) { return Number.isSafeInteger(value) && value >= 0; }
@@ -73,7 +73,7 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
         if (live.activity?.phase === "compacting") return { ...base, phase: "compacting", message: "系统正在压缩上下文。" };
         if (settings.enabled && !extensionCurrent) return { ...base, phase: "reloadRequired", message: "当前会话仍在运行旧版或尚未加载压缩扩展。安装新版后请完整退出并重启 PI-Desktop，再继续原会话；只关闭插件面板不会刷新 Agent。" };
         if (!settings.enabled) return { ...base, phase: "disabled", message: "自动规则已关闭，不会自动压缩。" };
-        const issue = matchingIssue(t.model, settings);
+        const issue = matchingIssue(t.model, settings, contextIsDue);
         if (issue) return { ...base, ...issue };
         return { ...base, phase: t.queued ? "queued" : "busy", message: t.queued ? "已请求在下一模型请求前压缩，等待宿主检查点确认。" : "正在监测当前任务，达到阈值后在模型请求边界提前压缩。" };
       }
@@ -82,7 +82,7 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     if (!settings.enabled) return { ...base, phase: "disabled", message: "自动规则已关闭；仍可点击立即系统压缩。" };
     if (control.handoff?.delivered === true && t.limitExceeded === true) return { ...base, phase: "handedOff", message: "已达会话轮次上限，已新建继续会话并发送交接指令；原会话保留，可随时查看。" };
     if (!extensionCurrent) return { ...base, phase: "reloadRequired", message: "当前会话没有运行本版压缩扩展。请安装新版后完整退出并重启 PI-Desktop，再继续原会话；手动系统压缩仍可使用。" };
-    const issue = matchingIssue(t.model, settings);
+    const issue = matchingIssue(t.model, settings, contextIsDue);
     if (issue) return { ...base, ...issue };
     if (control.blocked && control.settingsSignature === signature(settings) && (!t.lastCompactAt || t.lastCompactAt <= control.updatedAt)) return { ...base, phase: "cooldown", message: control.message };
     if (t.queued && (contextIsDue || count >= settings.threshold || t.limitExceeded)) return { ...base, phase: "queued", message: "已请求系统压缩；等待宿主完成或在本轮任务结束后补执行。" };
@@ -95,7 +95,7 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     const sig = signature(settings);
     const automatic = options.manual !== true;
     const previous = await controlOf(sessionId);
-    if (automatic && (!systemMatches(telemetry.model, settings) || options.expectedSignature && options.expectedSignature !== sig)) return { ok: false, code: "CANCELLED", message: "规则已经关闭或变更，未发起系统压缩。" };
+    if (automatic && (!systemTriggerMatches(telemetry.model, settings, contextDue(telemetry, settings, previous)) || options.expectedSignature && options.expectedSignature !== sig)) return { ok: false, code: "CANCELLED", message: "规则已经关闭或变更，未发起系统压缩。" };
     const capabilities = await getCapabilities();
     if (!capabilities.available || sessionId.startsWith("native-pi:")) return { ok: false, code: "UNSUPPORTED", message: capabilities.message || "此会话不能使用桌面系统压缩。" };
     if (automatic && previous.blocked && previous.settingsSignature === sig && (!telemetry.lastCompactAt || telemetry.lastCompactAt <= previous.updatedAt)
@@ -107,7 +107,7 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
       await store(sessionId, { ...previous, phase: "compacting", blocked: false, settingsSignature: sig, updatedAt: now() });
       const current = normalize(await getSettings());
       telemetry = await readTelemetry(sessionId) || {};
-      if (disposed || automatic && (!systemMatches(telemetry.model, current) || signature(current) !== sig)) return { ok: false, code: "CANCELLED", message: "规则已经关闭或变更，未发起压缩。" };
+      if (disposed || automatic && (!systemTriggerMatches(telemetry.model, current, contextDue(telemetry, current, previous)) || signature(current) !== sig)) return { ok: false, code: "CANCELLED", message: "规则已经关闭或变更，未发起压缩。" };
       if (automatic) {
         const count = countOf(telemetry, previous);
         const context = contextDue(telemetry, current, previous);

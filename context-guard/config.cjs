@@ -1,6 +1,6 @@
 "use strict";
 
-const RUNTIME_VERSION = "0.6.0";
+const RUNTIME_VERSION = "0.7.0";
 const DEFAULTS = Object.freeze({
   enabled: false, compressionMode: "system", rescueOnLimit: true, newSessionFallback: true,
   historyIndexEnabled: false,
@@ -46,5 +46,9 @@ function matches(model, settings) {
 function systemMatches(model, settings) {
   return settings.enabled && settings.compressionMode === "system" && (!settings.sourceProvider && !settings.sourceModelId || matches(model, settings));
 }
+
+function systemTriggerMatches(model, settings, contextThresholdDue = false) {
+  return systemMatches(model, settings) || Boolean(settings.enabled && settings.compressionMode === "system" && contextThresholdDue);
+}
 function signature(settings) { return JSON.stringify(normalize(settings)); }
-module.exports = { RUNTIME_VERSION, DEFAULTS, KEYS, normalize, validate, matches, systemMatches, signature };
+module.exports = { RUNTIME_VERSION, DEFAULTS, KEYS, normalize, validate, matches, systemMatches, systemTriggerMatches, signature };

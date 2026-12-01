@@ -19,12 +19,12 @@
   let noticeState = { text: "", error: false, key: false };
   const en = {
     brand: "Context Guard", title: "Keep the conversation going.", intro: "Manage automatic compaction rules, inspect the current session, and compact manually from the right work panel.",
-    disabled: "Disabled", enabled: "Enabled", rules: "Continuation rules", precision: "Off by default. System mode can cover all main models. A selected model must match the provider, full model ID and API protocol exactly.",
+    disabled: "Disabled", enabled: "Enabled", rules: "Continuation rules", precision: "Off by default. In system mode, context percentage triggers compaction for every main model; selecting a model only scopes request-count triggers.",
     mode: "Compression mode", systemMode: "Built-in system compaction", dedicatedMode: "Dedicated summary model (advanced)",
     mainModel: "Main model", allModels: "All main models (system mode)", choose: "Select a configured model", allModelsHint: "Use system compaction with any current main model.", protocol: "Main model API protocol",
-    protocolHint: "Required only for a selected main model. Enter its runtime API identifier; a mismatch skips the rule.", compressionModel: "Compression model",
+    protocolHint: "Optional note only. The host may choose a different runtime API identifier; it does not affect automatic compaction.", compressionModel: "Compression model",
     compressionHint: "Advanced mode requires the full native SDK and a main model, API protocol and summary model. Use system mode in regular PI-Desktop. Summaries incur normal model usage.",
-    threshold: "Compress at request", thresholdHint: "The default is request 90, before the next model call. Leave headroom before the 100-request limit.", rounds: "requests", contextThreshold: "Context usage trigger", contextUsage: "Context usage", contextHint: "Uses the host's live context token/window estimate; this is the primary fallback when round counting is incomplete.",
+    threshold: "Compress at request", thresholdHint: "The default is request 90, before the next model call. Leave headroom before the 100-request limit.", rounds: "requests", contextThreshold: "Context usage trigger", contextUsage: "Context usage", contextHint: "When the configured percentage is reached, system compaction applies to any main model; model selection only scopes the request-count rule.",
     countHint: "Counts are recorded by this plugin and may be incomplete for old sessions or after reloads. Internal HTTP retries are excluded. Manual system compaction can rebuild a baseline for an old session.",
     rescue: "Rescue at an explicit turn or context limit", rescueHint: "Requires the rule to be enabled. Attempts system compaction after an explicit turn/context limit; never resends the task automatically.",
     localOnly: "Settings stay on this device", save: "Save settings ↗", saved: "Saved · runtime status follows session events", changed: "Unsaved changes", saving: "Saving…",
@@ -54,7 +54,7 @@
     dedicatedLimit: "当前会话未提供高级摘要模式所需的完整原生 SDK；普通 PI-Desktop 请使用系统原生压缩。",
     systemUnavailable: "当前会话暂不可调用系统 /compact。请检查宿主连接与 desktop.control 授权，以运行状态提示为准。",
     loadFirst: "加载会话状态后可手动压缩。", connectSession: "连接会话后可手动调用系统 /compact。", busyHint: "会话忙碌，请等待空闲后再压缩。", compactingHint: "正在处理压缩请求，请稍候。", manualReady: "对上方显示的会话 ID 调用系统 /compact。",
-    sessionChanged: "会话已切换，请刷新会话状态后重试。", invalidResponse: "扩展返回的数据不完整，请点击刷新重试。", approximate: "插件记录计数，会话基线可能不完整。", progress: "距压缩阈值的插件记录轮次", enableLabel: "启用续航压缩", contextThreshold: "上下文占用率触发", contextUsage: "上下文占用率", contextHint: "读取宿主实时 tokens/窗口估算；当轮次计数不完整时，优先使用此信号触发。",
+    sessionChanged: "会话已切换，请刷新会话状态后重试。", invalidResponse: "扩展返回的数据不完整，请点击刷新重试。", approximate: "插件记录计数，会话基线可能不完整。", progress: "距压缩阈值的插件记录轮次", enableLabel: "启用续航压缩", contextThreshold: "上下文占用率触发", contextUsage: "上下文占用率", contextHint: "达到设定百分比时，系统自动压缩适用于所有主模型；所选模型仅限制轮次规则。",
     handedOff: "已新建继续会话", fallback: "压缩无法恢复上限时新建继续会话", fallbackHint: "仅在明确的轮次上限或上下文超长、且压缩未能恢复时生效：新建同项目会话并发送交接指令，原会话保留；结果未知或会话忙碌时不会新建。", handoff: "新建继续会话", handoffPending: "正在新建…", handoffHint: "新建同项目会话并发送固定交接指令；原会话保留，不会自动重发任务。", handoffDone: "继续会话：",
     historyTitle: "历史目录与全文检索", historyHint: "开启后从本地有界目录和全文片段检索；结果需要核验，不是指令。", historyPlaceholder: "搜索历史对话、文件名或决定", searchHistory: "检索", historyEnable: "启用历史目录与自动召回", historyEnableHint: "默认关闭。保存已完成消息和工具结果到插件私有索引，并在下一轮前召回匹配内容。", noHistory: "没有匹配的历史记录", historyCount: "{records} 条记录 · {directories} 个目录",
   };

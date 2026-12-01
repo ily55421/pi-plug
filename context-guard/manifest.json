@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.context-guard",
   "name": "续航压缩",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "右侧常驻续航压缩管理：系统压缩、会话目录索引与本地全文召回；按服务供应商与完整模型 ID 匹配，达到轮次上限且压缩无法恢复时新建继续会话并发送交接指令。",
   "author": "local",
   "license": "MIT",
@@ -27,11 +27,11 @@
       { "key": "compressionProvider", "title": "高级模式：压缩模型供应商 ID", "type": "string", "default": "", "scope": "plugin" },
       { "key": "compressionModelId", "title": "高级模式：压缩模型完整 ID", "type": "string", "default": "", "scope": "plugin" },
       { "key": "threshold", "title": "提前请求压缩的轮次", "type": "number", "default": 90, "scope": "plugin", "description": "2–98 的整数，默认 90；按插件观测的模型轮次。" },
-      { "key": "contextThreshold", "title": "上下文占用率触发阈值（%）", "type": "number", "default": 80, "scope": "plugin", "description": "50–98 的整数，默认 80；读取宿主公开的真实上下文 tokens、窗口和占用率。" }
+      { "key": "contextThreshold", "title": "上下文占用率触发阈值（%）", "type": "number", "default": 80, "scope": "plugin", "description": "50–98 的整数，默认 80；系统模式下所有主模型达到此阈值都触发自动压缩。" }
     ]
   },
   "permissions": ["ui.view", "models.list", "agent.extension", "desktop.control"],
   "engines": { "piDesktop": ">=0.23.0" },
   "activationEvents": ["onStartup", "onCommand:context-guard.open", "onCommand:context-guard.compact"],
-  "safetyNotes": "使用 agent.extension 在模型请求和工具结果边界采样、计数并请求系统压缩；可选地在插件私有数据目录保存有界历史索引。规则只按会话所属服务 UUID 与完整模型 ID 匹配，协议标识不参与拦截。历史召回仅注入带有不可信资料标记的有限目录与全文片段，不读取宿主会话文件、不联网、不保存思考内容或凭据；关闭索引后不再采集新内容，原有索引仍可由面板检索。desktop.control 的只读 session/list 摘要用于解析会话供应商 UUID，不读取正文；上限错误后先尝试系统压缩，只有明确失败才新建同项目会话并发送固定交接指令。"
+  "safetyNotes": "使用 agent.extension 在模型请求和工具结果边界采样、计数并请求系统压缩；轮次规则按会话所属服务 UUID 与完整模型 ID 匹配，上下文占用率阈值在系统模式下适用于所有主模型。可选地在插件私有数据目录保存有界历史索引。历史召回仅注入带有不可信资料标记的有限目录与全文片段，不读取宿主会话文件、不联网、不保存思考内容或凭据；关闭索引后不再采集新内容，原有索引仍可由面板检索。desktop.control 的只读 session/list 摘要用于解析会话供应商 UUID，不读取正文；上限错误后先尝试系统压缩，只有明确失败才新建同项目会话并发送固定交接指令。"
 }

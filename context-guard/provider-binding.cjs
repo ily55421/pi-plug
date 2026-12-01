@@ -1,6 +1,6 @@
 "use strict";
 const { createHash } = require("node:crypto");
-const { normalize, systemMatches } = require("./config.cjs");
+const { normalize, systemTriggerMatches } = require("./config.cjs");
 const MAX_BINDING_AGE_MS = 15000;
 const bindingKey = id => createHash("sha256").update(id).digest("hex").slice(0, 24);
 function text(value, max = 512) { return typeof value === "string" && value.length > 0 && value.length <= max; }
@@ -16,8 +16,8 @@ function bindModel(model, sessionId, binding, now = Date.now(), notBefore = 0) {
   }
   return result;
 }
-function matchingIssue(model, settings) {
-  if (systemMatches(model, settings)) return null;
+function matchingIssue(model, settings, contextThresholdDue = false) {
+  if (systemTriggerMatches(model, settings, contextThresholdDue)) return null;
   // 只按供应商与完整模型 ID 判断；协议由宿主按会话决定，可能随适配器变化。
   const modelMatches = model?.id === settings.sourceModelId;
   if (modelMatches && !model.configuredProviderId && model.provider === "custom" && settings.sourceProvider !== "custom") {

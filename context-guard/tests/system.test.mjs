@@ -60,6 +60,17 @@ test("宿主上下文占用率达到阈值时，主动巡检触发官方压缩",
   const result = await f.engine.probe("s");
   assert.equal(result.ok, true); assert.equal(compacts(f).length, 1);
 });
+
+test("上下文占用阈值跨模型自动触发，轮次条件仍可按指定模型限制", async () => {
+  const f = fixture({ threshold: 98, contextThreshold: 80, sourceProvider: "selected", sourceModelId: "selected/model" });
+  f.setContextUsage({ tokens: 850, contextWindow: 1000, percent: 85 });
+  await f.turn(1);
+  assert.equal(f.queued.length, 1, "扩展请求边界应无视所选主模型过滤器应用占用率规则");
+  assert.equal(f.telemetry().phase, "queued");
+  const result = await f.engine.probe("s");
+  assert.equal(result.ok, true, "桌面空闲补偿也应对当前其他模型压缩");
+  assert.equal(compacts(f).length, 1);
+});
 test("单轮任务无下一模型轮次时，由官方 agent/compact 补执行并重建基线", async () => {
   const f = fixture(); await f.turn(1); await f.turn(2);
   const result = await f.ended("t1"); assert.equal(result.ok, true);

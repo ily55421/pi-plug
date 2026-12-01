@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import config from "../config.cjs";
 import bindings from "../provider-binding.cjs";
 const { bindModel, matchingIssue } = bindings;
-const { normalize, systemMatches, signature, RUNTIME_VERSION } = config;
+const { normalize, systemTriggerMatches, signature, RUNTIME_VERSION } = config;
 const PLUGIN_ID = "local.context-guard";
 
 export function limitError(message) {
@@ -105,7 +105,8 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
   }
   function phaseFor(ctx, settings, state) {
     if (!settings.enabled) return ["disabled", "系统压缩可用，自动规则已关闭。"];
-    const issue = matchingIssue(modelFor(ctx, state), settings);
+    const contextThresholdDue = usageDue(state, settings);
+    const issue = matchingIssue(modelFor(ctx, state), settings, contextThresholdDue);
     if (issue) return [issue.phase, issue.message];
     if (state.blockedSignature === signature(settings)) return ["cooldown", state.failures >= 3 ? "连续压缩失败，已暂停自动重试；请手动重试。" : "压缩失败，冷却后将有限重试；原计数保留。"];
     if (state.queued) return ["queued", "已向宿主请求压缩，等待模型请求边界或任务空闲时执行；收到检查点后才确认完成。"];
@@ -113,7 +114,7 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
     return ["ready", typeof ctx.compact === "function" ? "正在监测模型轮次和上下文，在模型请求边界提前压缩。" : "正在监测，当前宿主仅支持任务空闲后系统压缩。"];
   }
   function requestBoundary(ctx, state, settings) {
-    if (!systemMatches(modelFor(ctx, state), settings) || state.queued || !due(state, settings) || typeof ctx.compact !== "function") return;
+    if (!systemTriggerMatches(modelFor(ctx, state), settings, usageDue(state, settings)) || state.queued || !due(state, settings) || typeof ctx.compact !== "function") return;
     if (state.blockedSignature === signature(settings)) {
       if (state.failures >= 3 || now() < state.retryAt) return;
       state.blockedSignature = null;

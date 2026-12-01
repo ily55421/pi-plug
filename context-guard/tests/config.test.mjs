@@ -2,7 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-const { DEFAULTS, normalize, validate, matches } = require("../config.cjs");
+const { DEFAULTS, normalize, validate, matches, systemMatches, systemTriggerMatches } = require("../config.cjs");
+
+test("占用率阈值触发跨模型，轮次匹配仍保留模型范围", () => {
+  const selected = { ...DEFAULTS, enabled: true, sourceProvider: "source", sourceModelId: "GPT/exact" };
+  const otherModel = { provider: "other", id: "other/model" };
+  assert.equal(systemMatches(otherModel, selected), false);
+  assert.equal(systemTriggerMatches(otherModel, selected, false), false);
+  assert.equal(systemTriggerMatches(otherModel, selected, true), true);
+  assert.equal(systemTriggerMatches(otherModel, { ...selected, enabled: false }, true), false);
+  assert.equal(systemTriggerMatches(otherModel, { ...selected, compressionMode: "dedicated" }, true), false);
+});
 const configured = { ...DEFAULTS, compressionMode: "dedicated", enabled: true, sourceProvider: "source", sourceModelId: "GPT/exact", sourceApi: "openai-responses", compressionProvider: "summary", compressionModelId: "small" };
 
 test("默认关闭，空配置和畸形设置不触发", () => {
