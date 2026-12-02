@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,6 +19,30 @@ func TestCountStream(t *testing.T) {
 	want := [4]int{1, 3, 20, 10}
 	if counts != want {
 		t.Fatalf("countStream() = %v, want %v", counts, want)
+	}
+}
+
+func TestReadShimInputRejectsOversizedInput(t *testing.T) {
+	data := bytes.Repeat([]byte("x"), maxShimInputBytes+1)
+	got, err := readShimInput(context.Background(), bytes.NewReader(data))
+	if err == nil || got != nil {
+		t.Fatalf("readShimInput() = %d bytes, %v; want size error", len(got), err)
+	}
+	if !strings.Contains(err.Error(), "超过") {
+		t.Fatalf("error = %q, want input limit error", err)
+	}
+}
+
+func TestReadShimInputHonorsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	input := bytes.NewReader([]byte("must not be read"))
+	got, err := readShimInput(ctx, input)
+	if !errors.Is(err, context.Canceled) || got != nil {
+		t.Fatalf("readShimInput() = %q, %v; want context.Canceled", got, err)
+	}
+	if input.Len() == 0 {
+		t.Fatal("readShimInput() consumed input after cancellation")
 	}
 }
 

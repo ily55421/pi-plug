@@ -22,17 +22,32 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// Request 是插件侧发来的单条命令请求
+// Request 是插件侧发来的单条命令请求或控制消息。
 type Request struct {
 	ID          int               `json:"id"`
+	CancelID    int               `json:"cancelId"`
 	Command     string            `json:"command"`
 	Cwd         string            `json:"cwd"`
 	TimeoutMs   int               `json:"timeoutMs"`
 	Env         map[string]string `json:"env"`
 	ExpiresAt   int64             `json:"expiresAt"`
 	OutputLimit *int              `json:"outputLimit"`
+	SessionID   string            `json:"sessionId"`
+	TurnID      string            `json:"turnId"`
 	Shutdown    bool              `json:"shutdown"`
 }
+
+type inputEvent struct {
+	request Request
+	err     error
+}
+
+const (
+	maxOutputBytes    = 8 << 20 // 单次输出上限 8MB，防 OOM
+	maxRequestBytes   = 2 << 20 // 单行协议请求最多 2MB
+	maxQueuedRequests = 64
+	defaultTimeout    = 60 * 1000 // 默认 60s
+)
 
 // Response 是执行结果；Fallback=true 表示这条命令不该走 sh，应回退到 pwsh
 type Response struct {
@@ -49,52 +64,136 @@ type Response struct {
 	StderrTruncated bool   `json:"stderrTruncated,omitempty"`
 }
 
-const (
-	maxOutputBytes = 8 << 20   // 单次输出上限 8MB，防 OOM
-	defaultTimeout = 60 * 1000 // 默认 60s
-)
-
 func main() {
 	in := bufio.NewScanner(os.Stdin)
-	in.Buffer(make([]byte, 1<<20), 32<<20)
+	in.Buffer(make([]byte, 64<<10), maxRequestBytes)
 	out := bufio.NewWriter(os.Stdout)
 	defer out.Flush()
 
-	for in.Scan() {
-		line := strings.TrimSpace(in.Text())
-		if line == "" {
-			continue
+	events := make(chan inputEvent, maxQueuedRequests+2)
+	results := make(chan Response, 1)
+	go func() {
+		for in.Scan() {
+			line := strings.TrimSpace(in.Text())
+			if line == "" {
+				continue
+			}
+			var req Request
+			if err := json.Unmarshal([]byte(line), &req); err != nil {
+				events <- inputEvent{err: fmt.Errorf("请求 JSON 解析失败: %w", err)}
+				continue
+			}
+			events <- inputEvent{request: req}
 		}
-		var req Request
-		if err := json.Unmarshal([]byte(line), &req); err != nil {
-			writeResp(out, Response{OK: false, Stderr: "fastsh: 请求 JSON 解析失败: " + err.Error(), ExitCode: 2})
-			continue
+		err := in.Err()
+		if err == nil {
+			err = io.EOF
 		}
-		if req.Shutdown {
-			writeResp(out, Response{ID: req.ID, OK: true})
-			out.Flush()
+		events <- inputEvent{err: err}
+	}()
+
+	var boundSessionID string
+	var queue []Request
+	var activeID int
+	var activeCancel context.CancelFunc
+	start := func(req Request) {
+		ctx, cancel := context.WithCancel(context.Background())
+		activeID, activeCancel = req.ID, cancel
+		go func() { results <- safeHandle(req, ctx) }()
+	}
+	startNext := func() {
+		if activeCancel != nil {
 			return
 		}
-		writeResp(out, safeHandle(req))
-		out.Flush()
+		for len(queue) > 0 {
+			req := queue[0]
+			queue = queue[1:]
+			if expired(req) {
+				writeResp(out, expiredResponse(req.ID))
+				out.Flush()
+				continue
+			}
+			start(req)
+			return
+		}
+	}
+
+	for {
+		select {
+		case result := <-results:
+			if result.ID == activeID {
+				activeCancel()
+				activeCancel = nil
+				activeID = 0
+			}
+			writeResp(out, result)
+			out.Flush()
+			startNext()
+		case event := <-events:
+			if event.err != nil {
+				if !errors.Is(event.err, io.EOF) {
+					if activeCancel != nil {
+						activeCancel()
+					}
+					writeResp(out, Response{ExecutionState: "not_started", Reason: "protocol_error", Stderr: "fastsh: " + event.err.Error(), ExitCode: 2})
+					out.Flush()
+				}
+				return
+			}
+			req := event.request
+			if req.Shutdown {
+				if activeCancel != nil {
+					activeCancel()
+				}
+				writeResp(out, Response{ID: req.ID, OK: true})
+				out.Flush()
+				return
+			}
+			if req.CancelID > 0 {
+				if req.CancelID == activeID && activeCancel != nil {
+					activeCancel()
+				} else {
+					for i, queued := range queue {
+						if queued.ID == req.CancelID {
+							queue = append(queue[:i], queue[i+1:]...)
+							writeResp(out, Response{ID: queued.ID, ExecutionState: "not_started", Reason: "cancelled", ExitCode: 124})
+							out.Flush()
+							break
+						}
+					}
+				}
+				continue
+			}
+			if req.SessionID != "" {
+				if boundSessionID == "" {
+					boundSessionID = req.SessionID
+				} else if boundSessionID != req.SessionID {
+					writeResp(out, Response{ID: req.ID, ExecutionState: "not_started", Reason: "session_mismatch", Stderr: "fastsh: daemon 不接受其他会话的请求", ExitCode: 124})
+					out.Flush()
+					continue
+				}
+			}
+			if activeCancel == nil {
+				start(req)
+			} else if len(queue) >= maxQueuedRequests {
+				writeResp(out, Response{ID: req.ID, ExecutionState: "not_started", Reason: "queue_full", Stderr: "fastsh: 请求队列已满", ExitCode: 124})
+				out.Flush()
+			} else {
+				queue = append(queue, req)
+			}
+		}
 	}
 }
 
-// safeHandle 兜住 handle 的 panic：单条命令的意外崩溃不能带走整个常驻进程，
-// 否则后续所有请求都会因为守护进程消失而被迫回退。
-func safeHandle(req Request) (resp Response) {
+// safeHandle 兜住单条命令的 panic，避免整个 daemon 一起退出。
+func safeHandle(req Request, parent context.Context) (resp Response) {
 	defer func() {
 		if r := recover(); r != nil {
-			resp = Response{
-				ID:             req.ID,
-				ExecutionState: "unknown",
-				Reason:         "daemon_panic",
-				Stderr:         fmt.Sprintf("fastsh: 守护进程内部错误: %v", r),
-				ExitCode:       1,
-			}
+			resp = Response{ID: req.ID, ExecutionState: "unknown", Reason: "daemon_panic",
+				Stderr: fmt.Sprintf("fastsh: 守护进程内部错误: %v", r), ExitCode: 1}
 		}
 	}()
-	return handle(req)
+	return handle(req, parent)
 }
 
 func writeResp(w *bufio.Writer, r Response) {
@@ -107,7 +206,7 @@ func writeResp(w *bufio.Writer, r Response) {
 }
 
 // handle 执行一条命令：先做回退判定，再解析执行
-func handle(req Request) Response {
+func handle(req Request, parent context.Context) Response {
 	start := time.Now()
 	resp := Response{ID: req.ID}
 	if expired(req) {
@@ -156,7 +255,7 @@ func handle(req Request) Response {
 	if req.ExpiresAt != 0 && time.UnixMilli(req.ExpiresAt).Before(deadline) {
 		deadline = time.UnixMilli(req.ExpiresAt)
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	ctx, cancel := context.WithDeadline(parent, deadline)
 	defer cancel()
 
 	rOut, wOut, err := os.Pipe()
@@ -236,6 +335,11 @@ func handle(req Request) Response {
 	if ctx.Err() == context.DeadlineExceeded {
 		resp.ExitCode = 124
 		errRes.data += "\nfastsh: 命令超时"
+	} else if ctx.Err() != nil {
+		resp.ExitCode = 130
+		resp.ExecutionState = "unknown"
+		resp.Reason = "cancelled"
+		errRes.data += "\nfastsh: 命令已取消，副作用状态可能未知"
 	} else if runErr != nil {
 		var es interp.ExitStatus
 		if errors.As(runErr, &es) {

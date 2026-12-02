@@ -151,25 +151,35 @@ func shimGrep(ctx context.Context, args []string, io shimIO) error {
 	}
 
 	if len(files) == 0 {
-		emit("(standard input)", readAllStdin(io.stdin))
+		data, err := readShimInput(ctx, io.stdin)
+		if err != nil {
+			return exitCode(2)
+		}
+		emit("(standard input)", data)
 	} else {
 		for _, f := range files {
 			if recursive {
 				root := io.resolvePath(f)
-				filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+				walkErr := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
 					if err != nil || info.IsDir() {
 						return nil
 					}
-					b, rerr := os.ReadFile(p)
+					b, rerr := readShimFile(ctx, p)
 					if rerr == nil {
 						rel, _ := filepath.Rel(root, p)
 						emit(filepath.Join(f, rel), b)
 					}
 					return nil
 				})
+				if walkErr != nil && ctx.Err() != nil {
+					return ctx.Err()
+				}
 				continue
 			}
-			b, err := os.ReadFile(io.resolvePath(f))
+			b, err := readShimFile(ctx, io.resolvePath(f))
 			if err != nil {
 				errOut(io, fmt.Sprintf("grep: %v\n", err))
 				return exitCode(2)
@@ -240,10 +250,14 @@ func shimSed(ctx context.Context, args []string, io shimIO) error {
 		}
 	}
 	if len(files) == 0 {
-		apply(readAllStdin(io.stdin))
+		data, err := readShimInput(ctx, io.stdin)
+		if err != nil {
+			return exitCode(1)
+		}
+		apply(data)
 	} else {
 		for _, f := range files {
-			b, err := os.ReadFile(io.resolvePath(f))
+			b, err := readShimFile(ctx, io.resolvePath(f))
 			if err != nil {
 				errOut(io, fmt.Sprintf("sed: %v\n", err))
 				continue
@@ -273,10 +287,14 @@ func shimSort(ctx context.Context, args []string, io shimIO) error {
 	}
 	var lines []string
 	if len(files) == 0 {
-		lines = splitLines(readAllStdin(io.stdin))
+		data, err := readShimInput(ctx, io.stdin)
+		if err != nil {
+			return exitCode(2)
+		}
+		lines = splitLines(data)
 	} else {
 		for _, f := range files {
-			b, err := os.ReadFile(io.resolvePath(f))
+			b, err := readShimFile(ctx, io.resolvePath(f))
 			if err != nil {
 				errOut(io, fmt.Sprintf("sort: %v\n", err))
 				return exitCode(2)
@@ -328,10 +346,14 @@ func shimUniq(ctx context.Context, args []string, io shimIO) error {
 	}
 	var lines []string
 	if len(files) == 0 {
-		lines = splitLines(readAllStdin(io.stdin))
+		data, err := readShimInput(ctx, io.stdin)
+		if err != nil {
+			return exitCode(2)
+		}
+		lines = splitLines(data)
 	} else {
 		for _, f := range files {
-			b, err := os.ReadFile(io.resolvePath(f))
+			b, err := readShimFile(ctx, io.resolvePath(f))
 			if err != nil {
 				errOut(io, fmt.Sprintf("uniq: %v\n", err))
 				return exitCode(2)
@@ -357,6 +379,8 @@ func shimUniq(ctx context.Context, args []string, io shimIO) error {
 	}
 	return nil
 }
+
+// ---------- sort ----------
 
 // ---------- find ----------
 
@@ -416,11 +440,17 @@ func shimFind(ctx context.Context, args []string, io shimIO) error {
 	for _, root := range roots {
 		var walk func(dir string, d int)
 		walk = func(dir string, d int) {
+			if ctx.Err() != nil {
+				return
+			}
 			entries, err := os.ReadDir(io.resolvePath(dir))
 			if err != nil {
 				return
 			}
 			for _, e := range entries {
+				if ctx.Err() != nil {
+					return
+				}
 				p := filepath.Join(dir, e.Name())
 				if match(p, e.IsDir()) {
 					out(io, filepath.ToSlash(p)+"\n")

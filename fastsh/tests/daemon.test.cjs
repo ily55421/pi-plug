@@ -143,6 +143,33 @@ const FALLBACK_CASES = [
   ["definitelynotacommand123", "command_not_found"],
 ];
 
+async function testOversizedProtocolLine() {
+  return new Promise((resolve) => {
+    const proc = spawn(DAEMON, [], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    proc.stderr.on("data", () => {});
+    const rl = readline.createInterface({ input: proc.stdout });
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      rl.close();
+      proc.kill();
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish({ timeout: true }), WAIT_MS);
+    rl.once("line", (line) => {
+      try {
+        finish({ response: JSON.parse(line) });
+      } catch (err) {
+        finish({ error: err.message });
+      }
+    });
+    const tooLarge = JSON.stringify({ id: 999, command: "x".repeat((2 << 20) + 1024) }) + "\n";
+    proc.stdin.end(tooLarge);
+  });
+}
+
 /* ------------------------------------------------------------------ 主流程 */
 
 (async () => {
@@ -160,6 +187,16 @@ const FALLBACK_CASES = [
       console.log("  FAIL " + name + (detail ? "  " + detail : ""));
     }
   };
+
+  console.log("== 协议请求大小上限 ==");
+  const oversized = await testOversizedProtocolLine();
+  const oversizedResponse = oversized.response;
+  check(
+    "超大协议行返回 protocol_error",
+    !oversized.timeout && !oversized.error && oversizedResponse?.reason === "protocol_error" &&
+      oversizedResponse.executionState === "not_started" && oversizedResponse.exitCode === 2,
+    oversized.timeout ? "*** 超时 ***" : oversized.error || JSON.stringify(oversizedResponse)
+  );
 
   console.log("== 1. shim 语义断言 ==");
   for (const [cmd, expectOut, expectExit] of SEMANTIC_CASES) {

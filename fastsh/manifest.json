@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.fastsh",
   "name": "快速 Shell",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "常驻 POSIX 快速通道：轻量检查与管道优先，支持保序批量、执行状态和输出截断标记。",
   "i18n": {
     "en": {

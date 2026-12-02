@@ -17,24 +17,25 @@ const { execFileSync } = require("child_process");
 const WORKSPACE_ROOT = path.join(__dirname, "..");
 
 let registered = null;
+let activeSessionId = "test-session";
 
-// 模拟宿主：workspace.get 故意写成 async，验证 main.js 的 await 处理
+// 模拟宿主：为每次工具调用提供真实 session/turn 上下文。
 globalThis.pi = {
   agent: {
     registerTool: async (tool) => {
-      registered = tool;
+      registered = { ...tool, execute: (args, context = {}) => tool.execute(args, {
+        sessionId: context.sessionId || activeSessionId,
+        turnId: context.turnId || "test-turn",
+        ...context,
+      }) };
     },
-    unregisterTool: async () => {
-      registered = null;
-    },
+    unregisterTool: async () => { registered = null; },
   },
-  workspace: {
-    get: async () => ({ root: WORKSPACE_ROOT }),
-  },
+  workspace: { get: async () => ({ root: WORKSPACE_ROOT }) },
+  session: { getActive: async () => ({ sessionId: activeSessionId }) },
 };
 
 const plugin = require("../main.js");
-
 // [命令, 是否应回退, 期望 stdout（norm 后精确匹配，可选）]
 const CASES = [
   // 基础功能
@@ -149,7 +150,42 @@ function norm(s) {
   global.pi.workspace = { get: () => null };
   const missing = await registered.execute({ command: "echo must-not-run" });
   global.pi.workspace = savedWorkspace;
-  check("工作区不可用不使用安装目录", missing.executionState === "not_started" && missing.fallbackReason === "cwd_not_found");
+  check("工作区不可用时拒绝相对 cwd", missing.executionState === "not_started" && missing.fallbackReason === "session_scope_unavailable");
+
+  /* ------------------------------------------------------ 会话隔离 */
+  console.log("\n== 4. 会话隔离与运行中取消 ==");
+  const defaultSession = activeSessionId;
+  activeSessionId = "session-B";
+  const sessionB = await registered.execute({ command: "echo session-B" });
+  const pidB = plugin.__test.daemonPid("session-B");
+  activeSessionId = defaultSession;
+  const sessionA = await registered.execute({ command: "echo session-A" });
+  const pidA = plugin.__test.daemonPid(defaultSession);
+  check("不同会话使用独立 daemon", pidA > 0 && pidB > 0 && pidA !== pidB && norm(sessionA.stdout) === "session-A" && norm(sessionB.stdout) === "session-B", `A=${pidA} B=${pidB}`);
+
+  const firstStarted = Date.now();
+  const longRequest = registered.execute({ command: "sleep 8; echo first-done", timeoutMs: 10000 });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const queuedShort = registered.execute({ command: "echo second-done", timeoutMs: 1000 });
+  const [longResult, shortResult] = await Promise.all([longRequest, queuedShort]);
+  check("短超时的排队请求不误杀 daemon", longResult.executionState === "finished" && norm(longResult.stdout) === "first-done" && shortResult.executionState === "finished" && norm(shortResult.stdout) === "second-done" && Date.now() - firstStarted >= 7500);
+
+  const runningAbort = new AbortController();
+  const runningStarted = Date.now();
+  const cancellable = registered.execute({ command: "sleep 3; echo after-cancel", timeoutMs: 6000 }, { signal: runningAbort.signal });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  runningAbort.abort();
+  const cancelledRun = await cancellable;
+  const cancellationMs = Date.now() - runningStarted;
+  const afterCancelStarted = Date.now();
+  const afterCancel = await registered.execute({ command: "echo queue-recovered" });
+  check("运行中取消会停止等待中的 shell", cancelledRun.executionState === "unknown" && cancelledRun.reason === "cancelled" && cancellationMs < 1200);
+  check("取消后同会话队列迅速恢复", norm(afterCancel.stdout) === "queue-recovered" && Date.now() - afterCancelStarted < 1000, `${Date.now() - afterCancelStarted}ms`);
+
+  activeSessionId = "stale-session";
+  const staleSession = await registered.execute({ command: "echo must-not-run" }, { sessionId: "not-active" });
+  activeSessionId = defaultSession;
+  check("session 与活动工作区不一致时拒绝相对 cwd", staleSession.executionState === "not_started" && staleSession.reason === "session_scope_unavailable");
 
   /* ---------------------------------------------------------- 空命令防护 */
   console.log("\n== 4. 参数校验 ==");
@@ -162,12 +198,12 @@ function norm(s) {
 
   /* ---------------------------------------------------------------- 性能 */
   console.log("\n== 5. 常驻性能 ==");
-  const t0 = Date.now();
+  const perfStarted = Date.now();
   const N = 50;
   for (let i = 0; i < N; i++) {
     await registered.execute({ command: "echo bench" });
   }
-  const dt = Date.now() - t0;
+  const dt = Date.now() - perfStarted;
   check(`${N} 次调用平均 < 10ms`, dt / N < 10, `${dt}ms 总计，平均 ${(dt / N).toFixed(2)}ms/次`);
 
   /* -------------------------------------------------------------- 批量 */
@@ -197,17 +233,17 @@ function norm(s) {
 
   /* ------------------------------------------------------ 崩溃自恢复 */
   console.log("\n== 7. 崩溃自恢复 ==");
-  const pid = plugin.__test.daemonPid();
-  check("能拿到 daemon pid", typeof pid === "number" && pid > 0, String(pid));
+  const crashedPid = plugin.__test.daemonPid(activeSessionId);
+  check("能拿到当前 session daemon pid", typeof crashedPid === "number" && crashedPid > 0, String(crashedPid));
   const inflight = registered.execute({ command: "sleep 3; echo this-must-not-replay", timeoutMs: 6000 });
   await new Promise((r) => setTimeout(r, 120));
   try {
-    execFileSync("taskkill", ["/F", "/PID", String(pid)], { stdio: "ignore" });
+    execFileSync("taskkill", ["/F", "/PID", String(crashedPid)], { stdio: "ignore" });
   } catch {
     /* 可能已经退出 */
   }
   const lost = await inflight;
-  check("响应丢失：未知状态、禁止回退重放", lost.executionState === "unknown" && lost.fallback === false && lost.exitCode === null && plugin.__test.daemonPid() === null);
+  check("响应丢失：未知状态、禁止回退重放", lost.executionState === "unknown" && lost.fallback === false && lost.exitCode === null && plugin.__test.daemonPid(activeSessionId) === null);
   const after = await registered.execute({ command: "echo recovered" });
   check(
     "杀掉 daemon 后自动重启",
@@ -217,11 +253,11 @@ function norm(s) {
 
   /* -------------------------------------------------------------- 卸载 */
   console.log("\n== 8. 卸载 ==");
-  const pidBefore = plugin.__test.daemonPid();
+  const pidBefore = plugin.__test.daemonPid(activeSessionId);
   await plugin.onUnload();
   await new Promise((r) => setTimeout(r, 300));
   check("工具已注销", registered === null);
-  check("daemon 已置空", plugin.__test.daemonPid() === null, `卸载前 pid=${pidBefore}`);
+  check("卸载后所有 daemon 均已清理", plugin.__test.daemonPids().length === 0, `卸载前 pid=${pidBefore}`);
 
   console.log("\n" + pass + " 通过 / " + fail + " 失败");
   console.log(fail === 0 ? "全部通过" : "有 " + fail + " 项失败");

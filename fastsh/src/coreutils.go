@@ -58,6 +58,40 @@ func readAllStdin(r stdIO.Reader) []byte {
 	return b
 }
 
+const maxShimInputBytes = 32 << 20
+
+func readShimInput(ctx context.Context, r stdIO.Reader) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	data, err := stdIO.ReadAll(stdIO.LimitReader(r, maxShimInputBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxShimInputBytes {
+		return nil, fmt.Errorf("输入超过 %d 字节限制", maxShimInputBytes)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func readShimFile(ctx context.Context, name string) ([]byte, error) {
+	file, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxShimInputBytes {
+		return nil, fmt.Errorf("文件超过 %d 字节限制", maxShimInputBytes)
+	}
+	return readShimInput(ctx, file)
+}
 func splitLines(b []byte) []string {
 	s := string(b)
 	s = strings.TrimSuffix(s, "\n")
@@ -806,6 +840,11 @@ func shimSeq(ctx context.Context, args []string, io shimIO) error {
 		return exitCode(1)
 	}
 	for v := start; (step > 0 && v <= end) || (step < 0 && v >= end); v += step {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
 		if v == float64(int64(v)) {
 			out(io, fmt.Sprintf("%d\n", int64(v)))
 		} else {
@@ -973,7 +1012,11 @@ func shimTr(ctx context.Context, args []string, io shimIO) error {
 			mapping[r] = to[len(to)-1]
 		}
 	}
-	data := string(readAllStdin(io.stdin))
+	dataBytes, readErr := readShimInput(ctx, io.stdin)
+	if readErr != nil {
+		return readErr
+	}
+	data := string(dataBytes)
 	var b strings.Builder
 	for _, r := range data {
 		if m, ok := mapping[r]; ok {
