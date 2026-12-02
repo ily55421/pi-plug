@@ -8,8 +8,9 @@
  */
 
 const path = require("node:path");
-const { mkdtempSync, rmSync, readdirSync } = require("node:fs");
-const { tmpdir } = require("node:os");
+const { mkdirSync, mkdtempSync, rmSync, readdirSync } = require("node:fs");
+const tempRoot = process.env.PI_SCRATCH_DIR || path.resolve(__dirname, "..", "Temp", "tests");
+mkdirSync(tempRoot, { recursive: true });
 const bm25 = require("./lib/bm25.js");
 
 // ---- 虚拟工作区 + 真实数据目录 ----
@@ -18,7 +19,7 @@ const bm25 = require("./lib/bm25.js");
 // 旧测试把 pi.fs 的读写都实现成对象存取，于是「网关根本不允许写数据目录」这条
 // 真实约束被完全掩盖，53 项全绿却掩盖了索引永远落不了盘的事实。
 let files = {};
-const dataPath = mkdtempSync(path.join(tmpdir(), "docindex-test-"));
+const dataPath = mkdtempSync(path.join(tempRoot, "docindex-test-"));
 
 // 可切换的当前项目（用于隔离测试）
 let currentWorkspace = { path: "E:\\code\\projA", name: "projA" };
@@ -270,8 +271,8 @@ async function main() {
   currentWorkspace = null;
   const callNo = (n, a) => registered.get(n).execute(a, {});
   let rNo = await callNo("doc_status", {});
-  check("无工作区 → global 作用域", rNo.ok && rNo.scope?.kind === "global", JSON.stringify(rNo.scope));
-  check("无工作区索引独立（为空）", rNo.ok && rNo.status === "not_indexed", JSON.stringify(rNo));
+  check("无工作区 → 明确拒绝", rNo.ok === false && rNo.code === "WORKSPACE_SCOPE_UNAVAILABLE", JSON.stringify(rNo));
+  check("无工作区不会回退到共享索引", rNo.ok === false, JSON.stringify(rNo));
 
   console.log("\n[16] 卸载清理");
   await mod.onUnload();

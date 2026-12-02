@@ -1,48 +1,36 @@
-/**
- * BM25 中文混合检索引擎
- *
- * 移植自 DSH-SEP 的 vendor/bm25.js（MIT，上游 imkelt/DSH-RAG），
- * 保留其核心分词策略，去掉 TypeScript 类型与宿主耦合：
- *
- *   - 拉丁词按 \p{Letter}\p{Number}+ 切分
- *   - 中文按**单字 + bigram**切分（无需词典即可召回中文）
- *   - 查询含中文时再叠加 Intl.Segmenter 词切分（提高精度）
- *
- * 在此基础上增加两处针对长文档的改进（SEP 原版没有）：
- *   - 单个汉字命中降权（长文档里单字几乎必然命中，是噪声）
- *   - 最低分阈值，过滤只靠单字匹配的无关结果
- *
- * 零依赖、纯函数、可在 Node 与渲染进程两处运行。
- */
-
+/** BM25 中文混合检索引擎；不依赖宿主，索引可 JSON 序列化。 */
 const WORD_RE = /[\p{Script=Han}]|[\p{Letter}\p{Number}]+/gu;
 const HAN_RE = /^\p{Script=Han}$/u;
 const HAN_ANY_RE = /\p{Script=Han}/u;
+const HAN_RUN_RE = /\p{Script=Han}+/gu;
 
-/** 按「汉字单字 | 拉丁词」切分 */
-function tokenizeUnicode(value) {
-  return [...String(value ?? "").toLocaleLowerCase().matchAll(WORD_RE)]
-    .map((m) => m[0])
-    .filter(Boolean);
+function normalizeText(value) {
+  return String(value ?? "").normalize("NFKC").toLowerCase();
 }
 
-/** 基础分词：拉丁词 + 汉字单字 + 汉字 bigram */
+function tokenizeUnicode(value) {
+  return [...normalizeText(value).matchAll(WORD_RE)].map((match) => match[0]).filter(Boolean);
+}
+
+/** 汉字 unigram + 仅在原文连续汉字段内生成的 bigram。 */
 function tokenize(value) {
-  const base = tokenizeUnicode(value);
-  const han = base.filter((t) => HAN_RE.test(t));
-  const bigrams = han.slice(0, -1).map((t, i) => `${t}${han[i + 1] ?? ""}`);
-  return [...base, ...bigrams];
+  const text = normalizeText(value);
+  const tokens = [...text.matchAll(WORD_RE)].map((match) => match[0]).filter(Boolean);
+  for (const run of text.matchAll(HAN_RUN_RE)) {
+    const chars = [...run[0]];
+    for (let i = 0; i + 1 < chars.length; i++) tokens.push(chars[i] + chars[i + 1]);
+  }
+  return tokens;
 }
 
 let segmenter = null;
 let segmenterFailed = false;
 
-/** Intl.Segmenter 词切分（不可用时静默降级） */
 function tokenizeSegmented(value) {
   if (segmenterFailed) return [];
   try {
     if (!segmenter) segmenter = new Intl.Segmenter(["zh", "en"], { granularity: "word" });
-    return [...segmenter.segment(String(value ?? "").normalize("NFKC").toLocaleLowerCase())]
+    return [...segmenter.segment(normalizeText(value))]
       .filter((item) => item.isWordLike)
       .map((item) => item.segment);
   } catch {
@@ -51,152 +39,168 @@ function tokenizeSegmented(value) {
   }
 }
 
-/** 混合分词：基础 + 词切分，去重 */
+/** 混合词频按两种切分结果的最大频次合并，避免重复叠加。 */
 function tokenizeHybrid(value) {
-  return [...new Set([...tokenize(value), ...tokenizeSegmented(value)])];
+  const base = tokenize(value);
+  const segmented = tokenizeSegmented(value);
+  const baseCounts = countTokens(base);
+  const merged = [...base];
+  const seenSegmented = new Map();
+  for (const token of segmented) {
+    const seen = (seenSegmented.get(token) || 0) + 1;
+    seenSegmented.set(token, seen);
+    if (seen > (baseCounts.get(token) || 0)) merged.push(token);
+  }
+  return merged;
 }
 
-/** 按查询语言选择分词器 */
 function selectTokenizer(query) {
-  return HAN_ANY_RE.test(String(query ?? "")) ? tokenizeHybrid : tokenize;
+  return HAN_ANY_RE.test(normalizeText(query)) ? tokenizeHybrid : tokenize;
+}
+
+function trimBounds(text, start, end) {
+  while (start < end && /\s/u.test(text[start])) start++;
+  while (end > start && /\s/u.test(text[end - 1])) end--;
+  return { start, end };
+}
+
+function safeHardEnd(text, start, maxEnd) {
+  let end = Math.min(maxEnd, text.length);
+  if (end < text.length && end > start) {
+    const previous = text.charCodeAt(end - 1);
+    const next = text.charCodeAt(end);
+    if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--;
+  }
+  if (end === start && start < text.length) end = Math.min(text.length, start + 2);
+  return end;
+}
+
+function lastNaturalBoundary(text, start, end) {
+  const window = text.slice(start, end);
+  const boundaryRe = /[。！？.!?][”’"')\]}】》」』]*|[\t \r\n]+/gu;
+  let boundary = -1;
+  for (const match of window.matchAll(boundaryRe)) {
+    const candidate = start + match.index + match[0].length;
+    if (candidate > start && candidate <= end) boundary = candidate;
+  }
+  return boundary;
 }
 
 /**
- * 把长文本切成有界块。
- *
- * 策略：优先按段落边界切，超长段落再按句子边界切。
- * 每块携带在原文中的字符偏移，用于来源定位。
- *
- * @param {string} text 原文
- * @param {{maxChars?: number}} options
- * @returns {Array<{text: string, start: number, end: number}>}
+ * 把原文切成严格有界的块。start/end 是 UTF-16 code unit 偏移，
+ * 且 text 始终严格等于 source.slice(start, end)。
  */
-function chunkText(text, { maxChars = 1200 } = {}) {
-  const source = String(text ?? "");
+function chunkText(value, { maxChars = 1200 } = {}) {
+  const source = String(value ?? "");
+  const numericMax = Number(maxChars);
+  if (!Number.isFinite(numericMax) || numericMax < 2) throw new RangeError("maxChars must be a finite number >= 2");
+  const max = Math.floor(numericMax);
+  if (max < 2) throw new RangeError("maxChars must be >= 2");
   if (!source.trim()) return [];
-  if (source.length <= maxChars) {
-    return [{ text: source, start: 0, end: source.length }];
-  }
-
-  // 按空行分段，记录每段起始偏移
-  const paragraphs = [];
-  let cursor = 0;
-  for (const piece of source.split(/(\n\s*\n)/)) {
-    if (piece) paragraphs.push({ text: piece, start: cursor });
-    cursor += piece.length;
-  }
 
   const chunks = [];
-  let buffer = "";
-  let bufferStart = 0;
+  let cursor = 0;
+  while (cursor < source.length) {
+    while (cursor < source.length && /\s/u.test(source[cursor])) cursor++;
+    if (cursor >= source.length) break;
 
-  const flush = () => {
-    const trimmed = buffer.trim();
-    if (trimmed) {
-      chunks.push({ text: trimmed, start: bufferStart, end: bufferStart + buffer.length });
+    const hardEnd = safeHardEnd(source, cursor, cursor + max);
+    let end = hardEnd;
+    if (hardEnd < source.length) {
+      const natural = lastNaturalBoundary(source, cursor, hardEnd);
+      if (natural > cursor) end = natural;
     }
-    buffer = "";
-  };
+    if (end <= cursor) end = safeHardEnd(source, cursor, cursor + max);
 
-  for (const para of paragraphs) {
-    // 超长段落：按句子边界切
-    if (para.text.length > maxChars) {
-      flush();
-      let sentenceStart = para.start;
-      let sentenceBuffer = "";
-      for (const sentence of para.text.split(/(?<=[。！？.!?])\s*/)) {
-        if (sentenceBuffer.length + sentence.length > maxChars && sentenceBuffer) {
-          chunks.push({
-            text: sentenceBuffer.trim(),
-            start: sentenceStart,
-            end: sentenceStart + sentenceBuffer.length,
-          });
-          sentenceBuffer = "";
-          sentenceStart += 1;
-        }
-        sentenceBuffer += sentence;
-      }
-      if (sentenceBuffer.trim()) {
-        chunks.push({
-          text: sentenceBuffer.trim(),
-          start: sentenceStart,
-          end: sentenceStart + sentenceBuffer.length,
-        });
-      }
-      continue;
+    const bounds = trimBounds(source, cursor, end);
+    if (bounds.end > bounds.start) {
+      chunks.push({ text: source.slice(bounds.start, bounds.end), start: bounds.start, end: bounds.end });
     }
-
-    if (buffer.length + para.text.length > maxChars && buffer) {
-      flush();
-      bufferStart = para.start;
-    }
-    if (!buffer) bufferStart = para.start;
-    buffer += para.text;
+    cursor = Math.max(end, cursor + 1);
   }
-  flush();
-
   return chunks;
 }
 
-/**
- * BM25 打分。
- *
- * 单个汉字是弱信号（长文档里几乎必然命中），因此降权；
- * 低于阈值的命中视为噪声，直接丢弃。
- *
- * @param {Array<{id: string, text: string}>} docs 候选文档
- * @param {string} query 查询串
- * @param {number} limit 返回条数上限
- * @param {(s: string) => string[]} tokenizer 分词器
- * @returns {Array<{id: string, score: number}>} 按分数降序
- */
-function rankBm25(docs, query, limit, tokenizer) {
-  const queryTokens = [...new Set(tokenizer(query))];
-  if (!queryTokens.length || !docs.length) return [];
+function countTokens(tokens) {
+  const counts = new Map();
+  for (const token of tokens) counts.set(token, (counts.get(token) || 0) + 1);
+  return counts;
+}
 
-  const isSingleHan = (t) => t.length === 1 && HAN_RE.test(t);
-  const weightOf = (t) => (isSingleHan(t) ? 0.15 : 1);
+function isSingleHan(token) {
+  return token.length === 1 && HAN_RE.test(token);
+}
 
-  const docTokens = docs.map((d) => tokenizer(d.text));
-  const avgLen = docTokens.reduce((sum, t) => sum + t.length, 0) / docTokens.length || 1;
+/** 构建普通对象/数组形式的倒排表，能够直接写入 JSON 索引文件。 */
+function prepareBm25(docs, tokenizer = tokenize) {
+  const list = Array.isArray(docs) ? docs : [];
+  const ids = [];
+  const lengths = [];
+  const postings = Object.create(null);
+  let totalLength = 0;
 
-  const df = new Map();
-  for (const tokens of docTokens) {
-    for (const t of new Set(tokens)) df.set(t, (df.get(t) ?? 0) + 1);
-  }
+  list.forEach((doc, index) => {
+    ids.push(String(doc?.id ?? index));
+    const tokens = tokenizer(doc?.text ?? "");
+    const counts = countTokens(tokens);
+    lengths.push(tokens.length);
+    totalLength += tokens.length;
+    for (const [token, tf] of counts) {
+      if (!postings[token]) postings[token] = [];
+      postings[token].push([index, tf]);
+    }
+  });
+
+  return {
+    mode: tokenizer === tokenizeHybrid ? "hybrid" : "base",
+    docCount: ids.length,
+    avgLen: ids.length ? totalLength / ids.length : 1,
+    ids,
+    lengths,
+    postings,
+  };
+}
+
+function rankPrepared(prepared, query, limit, tokenizer) {
+  if (!prepared || !Array.isArray(prepared.ids) || !prepared.postings) return [];
+  const queryTokenizer = tokenizer || (prepared.mode === "hybrid" ? tokenizeHybrid : tokenize);
+  const queryTokens = [...new Set(queryTokenizer(query))];
+  if (!queryTokens.length || !prepared.docCount) return [];
+  const maximum = Number.isFinite(Number(limit)) ? Math.max(0, Math.floor(Number(limit))) : prepared.docCount;
+  if (maximum === 0) return [];
 
   const k1 = 1.5;
   const b = 0.75;
-  const N = docs.length;
-
-  const scored = docs.map((doc, i) => {
-    const tokens = docTokens[i];
-    const tf = new Map();
-    for (const t of tokens) tf.set(t, (tf.get(t) ?? 0) + 1);
-
-    let score = 0;
-    let strongHits = 0;
-
-    for (const qt of queryTokens) {
-      const f = tf.get(qt);
-      if (!f) continue;
-      if (!isSingleHan(qt)) strongHits++;
-      const n = df.get(qt) ?? 0;
-      const idf = Math.log(1 + (N - n + 0.5) / (n + 0.5));
-      score += weightOf(qt) * idf * ((f * (k1 + 1)) / (f + k1 * (1 - b + (b * tokens.length) / avgLen)));
+  const avgLen = prepared.avgLen || 1;
+  const scored = new Map();
+  for (const token of queryTokens) {
+    const entries = prepared.postings[token];
+    if (!Array.isArray(entries) || !entries.length) continue;
+    const df = entries.length;
+    const idf = Math.log(1 + (prepared.docCount - df + 0.5) / (df + 0.5));
+    const weight = isSingleHan(token) ? 0.15 : 1;
+    for (const [docIndex, tf] of entries) {
+      let item = scored.get(docIndex);
+      if (!item) {
+        item = { score: 0, strongHits: 0 };
+        scored.set(docIndex, item);
+      }
+      if (!isSingleHan(token)) item.strongHits++;
+      const length = prepared.lengths[docIndex] || 0;
+      item.score += weight * idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * length) / avgLen)));
     }
+  }
 
-    return { id: doc.id, score, strongHits };
-  });
+  return [...scored.entries()]
+    .filter(([, item]) => item.strongHits > 0 && item.score > 0)
+    .sort((a, b2) => b2[1].score - a[1].score || a[0] - b2[0])
+    .slice(0, maximum)
+    .map(([index, item]) => ({ id: prepared.ids[index], score: item.score }));
+}
 
-  // 只有孤立单字命中的文档视为噪声，丢弃。
-  // 不用绝对分数阈值：语料只有 1 篇时 idf 上限仅约 0.29，
-  // 任何绝对阈值都会让检索永远为空。
-  return scored
-    .filter((s) => s.strongHits > 0 && s.score > 0)
-    .sort((a, b2) => b2.score - a.score)
-    .slice(0, limit)
-    .map(({ id, score }) => ({ id, score }));
+function rankBm25(docs, query, limit, tokenizer = selectTokenizer(query)) {
+  const prepared = prepareBm25(docs, tokenizer);
+  return rankPrepared(prepared, query, limit, tokenizer);
 }
 
 module.exports = {
@@ -205,6 +209,8 @@ module.exports = {
   tokenizeSegmented,
   tokenizeHybrid,
   selectTokenizer,
+  prepareBm25,
+  rankPrepared,
   rankBm25,
   chunkText,
 };
