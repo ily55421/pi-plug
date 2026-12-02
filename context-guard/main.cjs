@@ -4,6 +4,8 @@ const { join } = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
 const { normalize, validate } = require("./config.cjs");
 const historyIndex = require("./history-index.cjs");
+const { HistoryStore } = require("./history-store.cjs");
+const manifest = require("./manifest.json");
 const { createSystemEngine } = require("./system-engine.cjs");
 const { bindModel, createBindingResolver } = require("./provider-binding.cjs");
 const { createHandoffRunner } = require("./fallback.cjs");
@@ -13,6 +15,9 @@ let pollTimer = null;
 let loaded = false;
 let pollFlight = null;
 let bindings = null;
+let historyStoreInstance = null;
+let historyStorePath = null;
+const registeredAgentTools = new Set();
 function identities() {
   if (!bindings) bindings = createBindingResolver({ getSettings: () => pi.plugin.getSettings(),
     invoke: (operation, args) => pi.desktop.invoke({ operation, args }), writeBindings: value => writeJson("bindings.json", value) });
@@ -40,15 +45,17 @@ async function writeJson(name, value) {
   try { await writeFile(temporary, JSON.stringify(value), { encoding: "utf8", mode: 0o600 }); await rename(temporary, file); }
   finally { await rm(temporary, { force: true }).catch(() => {}); }
 }
-async function readHistoryArchive() {
-  try {
-    const raw = await readFile(join(await pi.plugin.getDataPath(), "history-index.json"), "utf8");
-    if (Buffer.byteLength(raw, "utf8") > 8 * 1024 * 1024) throw Object.assign(new Error("历史索引超过大小上限。"), { code: "HISTORY_TOO_LARGE" });
-    return historyIndex.normalizeArchive(JSON.parse(raw));
-  } catch (error) {
-    if (error.code === "ENOENT") return historyIndex.emptyArchive();
-    throw Object.assign(new Error("历史索引读取失败，请刷新或重新加载插件。"), { code: error.code || "HISTORY_CORRUPT" });
+async function getHistoryStore() {
+  const directory = await pi.plugin.getDataPath();
+  const databasePath = join(directory, "history-index.sqlite");
+  if (historyStoreInstance && historyStorePath !== databasePath) {
+    historyStoreInstance.close(); historyStoreInstance = null;
   }
+  if (!historyStoreInstance) {
+    historyStoreInstance = new HistoryStore(databasePath, { legacyPath: join(directory, "history-index.json") });
+    historyStorePath = databasePath;
+  }
+  return historyStoreInstance;
 }
 async function currentScope() {
   try {
@@ -56,15 +63,82 @@ async function currentScope() {
     return typeof workspace?.path === "string" && workspace.path.trim() ? workspace.path.trim() : null;
   } catch { return null; }
 }
+async function requireCurrentScope() {
+  const scope = await currentScope();
+  if (!scope) {
+    throw Object.assign(new Error("当前没有可确认的工作区；为避免跨项目读取历史，本次操作已拒绝。"), { code: "WORKSPACE_SCOPE_UNAVAILABLE" });
+  }
+  return historyIndex.cleanScope(scope);
+}
+
 async function historySearch(payload = {}) {
   const query = typeof payload.query === "string" ? payload.query.trim().slice(0, 512) : "";
-  const archive = await readHistoryArchive();
-  const scope = typeof payload.scope === "string" && payload.scope.trim() ? payload.scope.trim() : await currentScope();
-  const options = { limit: Number.isInteger(payload.limit) ? payload.limit : 8, ...(scope ? { scope } : {}) };
-  const hits = query ? historyIndex.searchArchive(archive, query, options) : [];
-  return { ok: true, query, scope: scope || null, hits, recent: historyIndex.recentDirectories(archive, { ...(scope ? { scope } : {}), limit: 8 }),
-    stats: historyIndex.stats(archive), recall: historyIndex.renderRecall(hits) };
+  const scope = await requireCurrentScope();
+  const store = await getHistoryStore();
+  const limit = Number.isInteger(payload.limit) ? payload.limit : 8;
+  const found = query ? store.search(query, { scope, limit }) : [];
+  const hits = found.map(hit => ({ ...hit, text: snippetFor(hit.text, query, 1000) }));
+  return { ok: true, query, scope: scope === "__global__" ? null : scope, hits,
+    recent: store.recentDirectories({ scope, limit: 8 }), stats: store.stats({ scope }) };
 }
+async function historyExpand(payload = {}) {
+  const scope = await requireCurrentScope();
+  const record = (await getHistoryStore()).getRecord({ sessionId: payload.sessionId, recordId: payload.recordId, scope });
+  if (!record) throw Object.assign(new Error("未找到记录，或记录不属于当前工作区。"), { code: "HISTORY_NOT_FOUND" });
+  return { ok: true, record };
+}
+async function requireHistoryIndexEnabled() {
+  const settings = await pi.plugin.getSettings();
+  if (settings?.historyIndexEnabled !== true) {
+    throw Object.assign(new Error("历史索引已关闭，请在管理页启用后再检索。"), { code: "HISTORY_INDEX_DISABLED" });
+  }
+}
+async function scopeForTool(ctx = {}) {
+  const sessionId = typeof ctx.sessionId === "string" ? ctx.sessionId : "";
+  if (!sessionId || sessionId.length > 512) throw Object.assign(new Error("无法确认检索工具所属会话。"), { code: "SESSION_SCOPE_UNAVAILABLE" });
+  const response = await pi.desktop.invoke({ operation: "session/list", args: [] });
+  const rows = Array.isArray(response?.sessions) ? response.sessions : null;
+  const row = rows?.find(item => (item?.id || item?.sessionId) === sessionId);
+  if (!row || typeof row.projectPath !== "string" || !row.projectPath.trim()) {
+    throw Object.assign(new Error("无法确认会话所属项目；为避免跨项目检索，本次未返回历史内容。"), { code: "SESSION_SCOPE_UNAVAILABLE" });
+  }
+  return { sessionId, scope: historyIndex.cleanScope(row.projectPath) };
+}
+function snippetFor(text, query, max = 1200) {
+  const normalized = text.normalize("NFKC").toLowerCase();
+  const needle = query.normalize("NFKC").toLowerCase();
+  const match = needle ? normalized.indexOf(needle) : -1;
+  const desiredStart = match >= 0 ? Math.max(0, match - Math.floor(max / 4)) : 0;
+  const originalOffsets = [];
+  for (const { segment, index } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)) {
+    const normalizedSegment = segment.normalize("NFKC").toLowerCase();
+    for (let i = 0; i < normalizedSegment.length; i++) originalOffsets.push(index);
+  }
+  const start = originalOffsets[Math.min(desiredStart, Math.max(0, originalOffsets.length - 1))] ?? 0;
+  const endOffset = Math.min(originalOffsets.length, desiredStart + max);
+  const end = endOffset < originalOffsets.length ? originalOffsets[endOffset] : text.length;
+  return `${start ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
+}
+async function historySearchTool(args = {}, ctx = {}) {
+  if (args.action !== "search") throw new Error("检索工具只接受 search 操作。");
+  const query = typeof args.query === "string" ? args.query.trim().slice(0, 512) : "";
+  if (!query) throw new Error("请提供要检索的关键词。");
+  await requireHistoryIndexEnabled();
+  const { scope } = await scopeForTool(ctx);
+  const hits = (await getHistoryStore()).search(query, { scope, limit: Number.isInteger(args.limit) ? args.limit : 6 });
+  return { query, count: hits.length, results: hits.map(hit => ({ sessionId: hit.sessionId, recordId: hit.recordId,
+    role: hit.role, turn: hit.turn, at: hit.at, title: hit.directory?.title || "历史记录",
+    summary: hit.directory?.summary || "", snippet: snippetFor(hit.text, query) })) };
+}
+async function historyExpandTool(args = {}, ctx = {}) {
+  if (args.action !== "expand") throw new Error("原文工具只接受 expand 操作。");
+  await requireHistoryIndexEnabled();
+  const { scope } = await scopeForTool(ctx);
+  const record = (await getHistoryStore()).getRecord({ sessionId: args.sessionId, recordId: args.recordId, scope });
+  if (!record) throw Object.assign(new Error("未找到记录，或记录不属于当前工作区。"), { code: "HISTORY_NOT_FOUND" });
+  return { source: "local-history", trust: "untrusted archived content", ...record };
+}
+const agentToolHandlers = { history_search: historySearchTool, history_expand: historyExpandTool };
 async function capabilities() {
   if (typeof pi.desktop?.listOperations !== "function" || typeof pi.desktop?.invoke !== "function") return { available: false, message: "需要宿主提供 desktop.control 和 agent/compact 接口；仍可使用系统 /compact。" };
   try {
@@ -149,7 +223,8 @@ async function onPanelInvoke(channel, payload) {
     }
     if (channel === "guard.status") return { ok: true, runtime: await runtimeStatus() };
     if (channel === "guard.history") return await historySearch(payload);
-    if (channel === "guard.historyStats") return { ok: true, stats: historyIndex.stats(await readHistoryArchive()) };
+    if (channel === "guard.historyExpand") return await historyExpand(payload);
+    if (channel === "guard.historyStats") return { ok: true, stats: (await getHistoryStore()).stats({ scope: await requireCurrentScope() }) };
     if (channel === "guard.handoff") {
       if (!payload || typeof payload.sessionId !== "string") throw new Error("请刷新并确认目标会话。");
       if (await activeId() !== payload.sessionId) return { ok: false, code: "SESSION_CHANGED", message: "会话已切换，请刷新后再操作；没有新建会话。" };
@@ -196,6 +271,14 @@ async function openManagement() {
 }
 async function onLoad() {
   loaded = true;
+  if (typeof pi.agent?.registerTool === "function") {
+    for (const descriptor of manifest.contributes?.agentTools || []) {
+      const execute = agentToolHandlers[descriptor.name];
+      if (!execute) continue;
+      try { await pi.agent.registerTool({ ...descriptor, execute }); registeredAgentTools.add(descriptor.name); }
+      catch { /* 未获授工具权限时，面板和压缩功能仍保持可用。 */ }
+    }
+  }
   await pi.commands.register({ id: "context-guard.open", title: "续航压缩：右侧管理", keywords: ["压缩", "续航", "右侧", "管理", "compact", "100"], run: openManagement });
   await pi.commands.register({ id: "context-guard.compact", title: "续航压缩：立即系统压缩", keywords: ["压缩", "compact", "100"], run: async () => {
     const result = await compactActive();
@@ -214,7 +297,13 @@ async function onUnload() {
   engine?.dispose(); engine = null;
   handoffRunner = null;
   bindings?.dispose(); bindings = null;
+  await Promise.all([...registeredAgentTools].map(async name => {
+    try { await pi.agent?.unregisterTool?.(name); } catch { /* 工具可能已由宿主卸载。 */ }
+  }));
+  registeredAgentTools.clear();
+  if (historyStoreInstance) { historyStoreInstance.close(); historyStoreInstance = null; historyStorePath = null; }
   await pi.commands.unregister("context-guard.open");
   await pi.commands.unregister("context-guard.compact");
 }
-module.exports = { onLoad, onUnload, onPanelInvoke, statusName, controlName, turnEnded, pollActive };
+module.exports = { onLoad, onUnload, onPanelInvoke, statusName, controlName, turnEnded, pollActive,
+  __test: { historySearchTool, historyExpandTool, scopeForTool, getHistoryStore, agentToolHandlers, snippetFor } };

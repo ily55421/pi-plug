@@ -12,7 +12,7 @@
   <main class="shell">
     <header class="topbar">
       <div class="brand"><span class="brand-icon" aria-hidden="true">↗</span><span><span data-i18n="brand">续航压缩</span> <small>CONTEXT GUARD</small></span></div>
-      <span class="version">v0.7.0</span>
+      <span class="version">v0.8.3</span>
     </header>
     <section class="hero">
       <div><p class="eyebrow">LESS CONTEXT. MORE CONTINUITY.</p><h1 data-i18n="title">让长对话，继续。</h1><p class="intro" data-i18n="intro">在右侧管理自动压缩规则，查看当前会话状态，并按需手动压缩。</p></div>
@@ -38,8 +38,8 @@
       </aside>
       <form id="settingsForm" class="card settings">
         <div class="section-head"><div><p class="eyebrow">02 / RULES</p><h2 data-i18n="rules">配置续航规则</h2></div><label class="switch"><input id="enabled" type="checkbox" aria-label="启用续航压缩"><span></span></label></div>
-        <label class="checkbox-row" for="historyIndexEnabled"><input id="historyIndexEnabled" type="checkbox"><span data-i18n="historyEnable">启用历史目录与自动召回</span></label>
-        <p class="field-note" data-i18n="historyEnableHint">默认关闭。开启后保存已完成消息与工具结果到插件私有索引，并在下一轮前按当前提示词召回。</p>
+        <label class="checkbox-row" for="historyIndexEnabled"><input id="historyIndexEnabled" type="checkbox"><span data-i18n="historyEnable">启用历史索引与按需检索</span></label>
+        <p class="field-note" data-i18n="historyEnableHint">默认关闭。开启后记录已完成消息和工具结果至插件私有数据库；模型可在需要时使用只读检索与记录 ID 展开，不会自动把历史正文注入系统提示。</p>
         <p class="muted" data-i18n="precision">自动规则默认关闭；系统模式下占用率阈值适用于所有主模型；选择具体模型仅限制轮次阈值。</p>
         <label for="compressionMode" data-i18n="mode">压缩模式</label>
         <select id="compressionMode"><option value="system" data-i18n="systemMode">系统原生压缩</option><option value="dedicated" data-i18n="dedicatedMode">独立摘要模型（高级）</option></select>

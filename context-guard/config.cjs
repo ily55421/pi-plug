@@ -1,6 +1,6 @@
 "use strict";
 
-const RUNTIME_VERSION = "0.7.0";
+const RUNTIME_VERSION = "0.8.3";
 const DEFAULTS = Object.freeze({
   enabled: false, compressionMode: "system", rescueOnLimit: true, newSessionFallback: true,
   historyIndexEnabled: false,

@@ -8,8 +8,9 @@ const require = createRequire(import.meta.url);
 const { DEFAULTS } = require("../config.cjs");
 const host = require("../main.cjs");
 let dir; let stored = {}; let active = "session-a";
-const calls = []; const commands = new Map(); const listeners = new Map();
+const calls = []; const commands = new Map(); const listeners = new Map(); const agentTools = new Map();
 const viewRequests = []; const toasts = [];
+const toolSessions = [{ id: "tool-session", projectPath: "E:/Repo" }, { id: "tool-other", projectPath: "E:/Other" }, { id: "tool-unscoped", projectPath: null }];
 const rows = [
   { key: "source/model", providerId: "source", modelId: "model", label: "主模型" },
   { key: "summary/model", providerId: "summary", modelId: "model", label: "压缩模型" },
@@ -19,11 +20,14 @@ before(async () => {
   if (!process.env.PI_SCRATCH_DIR) throw new Error("运行测试须设置 PI_SCRATCH_DIR。");
   dir = await mkdtemp(join(process.env.PI_SCRATCH_DIR, "context-guard-test-"));
   globalThis.pi = {
+    agent: { registerTool: async value => agentTools.set(value.name, value), unregisterTool: async name => agentTools.delete(name) },
     models: { list: async () => rows },
     plugin: { getSettings: async () => ({ ...stored }), setSettings: async partial => { stored = { ...stored, ...partial }; }, getDataPath: async () => dir },
     session: { getActive: async () => ({ sessionId: active }) },
+    workspace: { get: async () => ({ path: "E:/Repo" }) },
     desktop: { listOperations: async () => [{ id: "agent/getStatus" }, { id: "agent/compact" }], invoke: async request => {
       calls.push(request);
+      if (request.operation === "session/list") return { sessions: [...toolSessions, { id: active, projectPath: "E:/Repo" }] };
       if (request.operation === "agent/getStatus") return { status: { isRunning: false } };
       assert.equal(request.operation, "agent/compact"); return { accepted: true };
     } },
@@ -82,7 +86,9 @@ test("命令打开声明的右侧管理视图，绑定当前会话且加载时�
   const view = manifest.contributes.views.find(row => row.id === "contextGuard");
   assert.ok(view); assert.equal(view.icon, "shield"); assert.equal(view.entry, "renderer/index.html");
   assert.ok(manifest.permissions.includes("ui.view")); assert.equal(manifest.permissions.includes("ui.panel"), false);
+  assert.ok(manifest.permissions.includes("agent.tool.register"));
   await host.onLoad(); assert.ok(commands.has("context-guard.compact")); assert.ok(listeners.has("session:turnEnded"));
+  assert.ok(agentTools.has("history_search")); assert.ok(agentTools.has("history_expand"));
   assert.equal(viewRequests.length, 0);
   await commands.get("context-guard.open").run();
   assert.deepEqual(viewRequests.at(-1), { viewId: view.id, sessionId: active });
@@ -91,7 +97,7 @@ test("命令打开声明的右侧管理视图，绑定当前会话且加载时�
     await commands.get("context-guard.open").run();
     assert.deepEqual(viewRequests.at(-1), { viewId: view.id });
   } finally { active = previous; await host.onUnload(); }
-  assert.equal(commands.size, 0); assert.equal(listeners.size, 0);
+  assert.equal(commands.size, 0); assert.equal(listeners.size, 0); assert.equal(agentTools.size, 0);
 });
 test("右侧视图接口缺失或未授权时明确提示，不回退成独立弹窗", async () => {
   const reveal = pi.ui.revealView;
@@ -111,7 +117,71 @@ test("任意通道和额外配置被拒绝，路径仅使用哈希", async () =>
   assert.match(host.statusName("../../outside"), /^status-[a-f0-9]{24}\.json$/);
   assert.match(host.controlName("../../outside"), /^system-[a-f0-9]{24}\.json$/);
 });
+test("面板与 Agent 历史检索固定限定当前项目，原文按 ID 展开", async () => {
+  const previousSettings = stored;
+  stored = { ...stored, historyIndexEnabled: true };
+  try {
+    const store = await host.__test.getHistoryStore();
+    store.addRecord({ sessionId: "archived-repo", scope: "E:/Repo", role: "tool", turnId: "t1", text: "repo-only project_marker_8842 result", id: "repo-record", at: 1 });
+    store.addRecord({ sessionId: "archived-other", scope: "E:/Other", role: "tool", turnId: "t1", text: "other-only project_marker_8842 secret", id: "other-record", at: 2 });
+    const panel = await host.onPanelInvoke("guard.history", { query: "project_marker_8842", scope: "E:/Other" });
+    assert.equal(panel.ok, true); assert.equal(panel.stats.records, 1);
+    assert.deepEqual(panel.hits.map(hit => hit.sessionId), ["archived-repo"]);
+    assert.equal(panel.hits[0].text.length <= 1000, true);
+    const expandedPanel = await host.onPanelInvoke("guard.historyExpand", { sessionId: "archived-repo", recordId: "repo-record" });
+    assert.equal(expandedPanel.ok, true); assert.match(expandedPanel.record.text, /repo-only/);
+    assert.equal((await host.onPanelInvoke("guard.historyExpand", { sessionId: "archived-other", recordId: "other-record" })).code, "HISTORY_NOT_FOUND");
+    const context = { sessionId: "tool-session" };
+    const found = await host.__test.historySearchTool({ action: "search", query: "project_marker_8842", scope: "E:/Other", limit: 8 }, context);
+    assert.deepEqual(found.results.map(hit => hit.sessionId), ["archived-repo"]);
+    assert.match(found.results[0].snippet, /repo-only/);
+    const expanded = await host.__test.historyExpandTool({ action: "expand", sessionId: "archived-repo", recordId: "repo-record" }, context);
+    assert.match(expanded.text, /repo-only/); assert.equal(expanded.trust, "untrusted archived content");
+    await assert.rejects(host.__test.historyExpandTool({ action: "expand", sessionId: "archived-other", recordId: "other-record" }, context), error => error.code === "HISTORY_NOT_FOUND");
+    await assert.rejects(host.__test.historySearchTool({ action: "search", query: "project_marker_8842" }, {}), error => error.code === "SESSION_SCOPE_UNAVAILABLE");
+  } finally { stored = previousSettings; }
+});
+test("Agent 历史工具尊重关闭开关并拒绝无项目范围", async () => {
+  const previousSettings = stored;
+  try {
+    stored = { ...stored, historyIndexEnabled: false };
+    await assert.rejects(host.__test.historySearchTool({ action: "search", query: "legacy_marker" }, { sessionId: "tool-session" }), error => error.code === "HISTORY_INDEX_DISABLED");
+    await assert.rejects(host.__test.historyExpandTool({ action: "expand", sessionId: "archived-repo", recordId: "repo-record" }, { sessionId: "tool-session" }), error => error.code === "HISTORY_INDEX_DISABLED");
+    stored = { ...stored, historyIndexEnabled: true };
+    await assert.rejects(host.__test.historySearchTool({ action: "search", query: "legacy_marker" }, { sessionId: "tool-unscoped" }), error => error.code === "SESSION_SCOPE_UNAVAILABLE");
+    await assert.rejects(host.__test.historyExpandTool({ action: "expand", sessionId: "archived-repo", recordId: "repo-record" }, { sessionId: "tool-unscoped" }), error => error.code === "SESSION_SCOPE_UNAVAILABLE");
+  } finally { stored = previousSettings; }
+});
 
+test("无工作区时面板搜索、展开与统计失败关闭", async () => {
+  const getWorkspace = pi.workspace.get;
+  try {
+    const store = await host.__test.getHistoryStore();
+    store.addRecord({ sessionId: "archived-global", scope: "__global__", role: "user", turnId: "t-global", text: "global_scope_must_not_be_exposed_5501", id: "global-record", at: 3 });
+    pi.workspace.get = async () => null;
+    const search = await host.onPanelInvoke("guard.history", { query: "global_scope_must_not_be_exposed_5501" });
+    const expand = await host.onPanelInvoke("guard.historyExpand", { sessionId: "archived-global", recordId: "global-record" });
+    const stats = await host.onPanelInvoke("guard.historyStats");
+    for (const result of [search, expand, stats]) {
+      assert.equal(result.ok, false);
+      assert.equal(result.code, "WORKSPACE_SCOPE_UNAVAILABLE");
+    }
+  } finally { pi.workspace.get = getWorkspace; }
+});
+test("NFKC 展开字符后的检索摘录仍保留命中词", () => {
+  const text = "ﬃ".repeat(1000) + "needle at end";
+  const snippet = host.__test.snippetFor(text, "needle", 1200);
+  assert.match(snippet, /needle/);
+  assert.ok(snippet.length < 1300);
+});
+test("Agent 工具卸载时注销工具并允许重新打开数据库", async () => {
+  await host.onLoad();
+  const opened = await host.__test.getHistoryStore();
+  await host.onUnload();
+  assert.equal(agentTools.size, 0);
+  const reopened = await host.__test.getHistoryStore();
+  assert.notEqual(reopened, opened);
+});
 test("能力目录兼容数组与 operations 包装，查询故障不误报权限", async () => {
   stored = { ...DEFAULTS }; active = "capabilities";
   const original = pi.desktop.listOperations;

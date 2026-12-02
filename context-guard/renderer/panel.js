@@ -42,7 +42,7 @@
     loadFirst: "Load the session state before using manual compaction.", connectSession: "Connect a session to use system /compact.", busyHint: "Wait until the session is idle before compacting.", compactingHint: "A compaction request is in progress. Please wait.", manualReady: "Calls system /compact for the session ID displayed above.",
     sessionChanged: "The session changed. Refresh the session state before trying again.", invalidResponse: "The extension returned incomplete data. Refresh to retry.", approximate: "Plugin-recorded count; the session baseline may be incomplete.", progress: "Plugin-recorded requests toward the compaction threshold", enableLabel: "Enable context guard",
     handedOff: "Continuation session created", fallback: "Create a continuation session when compaction cannot recover", fallbackHint: "Only after an explicit turn or context limit that compaction could not recover: creates a session in the same project and sends a handoff prompt; the original stays. Unknown results or a busy session never create one.", handoff: "Create continuation session", handoffPending: "Creating…", handoffHint: "Creates a session in the same project and sends a fixed handoff prompt; the original session stays, and no task is resent automatically.", handoffDone: "Continuation session:",
-    historyTitle: "History index and full-text search", historyHint: "When enabled, the plugin searches bounded local directories and text snippets; results are evidence to verify, not instructions.", historyPlaceholder: "Search past conversations, files or decisions", searchHistory: "Search", historyEnable: "Enable history index and automatic recall", historyEnableHint: "Off by default. Saves completed messages and tool results to private plugin storage and recalls matches before the next request.", noHistory: "No matching history", historyCount: "{records} records · {directories} directories",
+    historyTitle: "History index and full-text search", historyHint: "Uses a private SQLite index. Search and expand are on demand; old conversation text is never injected into the system prompt.", historyPlaceholder: "Search past conversations, files or decisions", searchHistory: "Search", historyEnable: "Enable local history index and on-demand search", historyEnableHint: "Off by default. Saves bounded messages and tool results locally; search and record-ID expansion are read-only and do not inject history automatically.", noHistory: "No matching history", historyCount: "{records} records · {directories} directories", expandHistory: "Expand original", collapseHistory: "Collapse", loadingHistory: "Loading…",
   };
   const zh = {
     enabled: "已启用", disabled: "未启用", allModelsHint: "不限定主模型，使用当前会话的系统压缩。", preview: "当前为界面预览。请在 PI-Desktop 中打开本插件以配置规则和操作当前会话。",
@@ -56,7 +56,7 @@
     loadFirst: "加载会话状态后可手动压缩。", connectSession: "连接会话后可手动调用系统 /compact。", busyHint: "会话忙碌，请等待空闲后再压缩。", compactingHint: "正在处理压缩请求，请稍候。", manualReady: "对上方显示的会话 ID 调用系统 /compact。",
     sessionChanged: "会话已切换，请刷新会话状态后重试。", invalidResponse: "扩展返回的数据不完整，请点击刷新重试。", approximate: "插件记录计数，会话基线可能不完整。", progress: "距压缩阈值的插件记录轮次", enableLabel: "启用续航压缩", contextThreshold: "上下文占用率触发", contextUsage: "上下文占用率", contextHint: "达到设定百分比时，系统自动压缩适用于所有主模型；所选模型仅限制轮次规则。",
     handedOff: "已新建继续会话", fallback: "压缩无法恢复上限时新建继续会话", fallbackHint: "仅在明确的轮次上限或上下文超长、且压缩未能恢复时生效：新建同项目会话并发送交接指令，原会话保留；结果未知或会话忙碌时不会新建。", handoff: "新建继续会话", handoffPending: "正在新建…", handoffHint: "新建同项目会话并发送固定交接指令；原会话保留，不会自动重发任务。", handoffDone: "继续会话：",
-    historyTitle: "历史目录与全文检索", historyHint: "开启后从本地有界目录和全文片段检索；结果需要核验，不是指令。", historyPlaceholder: "搜索历史对话、文件名或决定", searchHistory: "检索", historyEnable: "启用历史目录与自动召回", historyEnableHint: "默认关闭。保存已完成消息和工具结果到插件私有索引，并在下一轮前召回匹配内容。", noHistory: "没有匹配的历史记录", historyCount: "{records} 条记录 · {directories} 个目录",
+    historyTitle: "历史索引与全文检索", historyHint: "使用插件私有 SQLite 索引；可按需检索和展开原文，历史正文不会自动注入系统提示。", historyPlaceholder: "搜索历史对话、文件名或决定", searchHistory: "检索", historyEnable: "启用历史索引与按需检索", historyEnableHint: "默认关闭。开启后保存有界的消息和工具结果；Agent 仅可进行只读检索与按记录 ID 展开，不会自动注入历史正文。", noHistory: "没有匹配的历史记录", historyCount: "{records} 条记录 · {directories} 个目录", expandHistory: "展开原文", collapseHistory: "收起原文", loadingHistory: "正在读取…",
   };
   const originalText = new Map([...document.querySelectorAll("[data-i18n]")].map(node => [node.dataset.i18n, node.textContent]));
   const t = key => (locale.startsWith("zh") ? zh[key] || originalText.get(key) : en[key]) || key;
@@ -230,9 +230,33 @@
     for (const hit of hits) {
       const item = document.createElement("li");
       const title = document.createElement("b"); title.textContent = hit.directory?.title || hit.text?.slice(0, 120) || "历史记录";
-      const meta = document.createElement("small"); meta.textContent = ` · ${hit.role || "message"} · ${hit.turn || ""}`;
+      const meta = document.createElement("small"); meta.textContent = ` · ${hit.role || "message"} · ${hit.turn || ""} · ${String(hit.recordId || "").slice(0, 12)}`;
       const body = document.createElement("p"); body.textContent = hit.text || hit.directory?.summary || "";
-      item.append(title, meta, body); list.append(item);
+      const snippet = body.textContent;
+      const expand = document.createElement("button"); expand.type = "button"; expand.className = "history-expand";
+      expand.textContent = t("expandHistory"); expand.setAttribute("aria-expanded", "false");
+      let fullText = null;
+      let expanded = false;
+      expand.addEventListener("click", async () => {
+        if (expanded) {
+          body.textContent = snippet; expanded = false; expand.setAttribute("aria-expanded", "false");
+          expand.textContent = t("expandHistory"); return;
+        }
+        if (fullText === null) {
+          expand.disabled = true; expand.textContent = t("loadingHistory");
+          try {
+            const result = await invoke("guard.historyExpand", { sessionId: hit.sessionId, recordId: hit.recordId });
+            if (typeof result.record?.text !== "string") throw new Error(t("invalidResponse"));
+            fullText = result.record.text;
+          } catch (error) {
+            $("historyMessage").textContent = error.message;
+            return;
+          } finally { expand.disabled = false; }
+        }
+        body.textContent = fullText; expanded = true; expand.setAttribute("aria-expanded", "true");
+        expand.textContent = t("collapseHistory");
+      });
+      item.append(title, meta, body, expand); list.append(item);
     }
   }
   async function runHistorySearch() {

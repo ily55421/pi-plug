@@ -59,12 +59,21 @@ test("归档总量超过上限时删除最旧记录并重建目录", () => {
   const archive = historyIndex.normalizeArchive(raw);
   const stats = historyIndex.stats(archive);
   assert.ok(stats.textChars <= historyIndex.LIMITS.maxTotalChars);
+  assert.ok(stats.logicalBytes <= historyIndex.LIMITS.maxTotalBytes);
   assert.ok(stats.records < 70);
   assert.equal(archive.sessions.s1.records[0].id, "r4");
   assert.equal(archive.sessions.s1.directory[0].turn, "t7");
 });
 
-test("扩展事件按顺序归档用户、助手和工具结果，并在下一轮注入召回", async () => {
+test("压缩检查点只存目录引用而不复制目录正文", () => {
+  const archive = seed();
+  const checkpoint = historyIndex.addCheckpoint(archive, "s1", 10);
+  assert.ok(Array.isArray(checkpoint.directoryIds));
+  assert.ok(checkpoint.directoryIds.length <= 16);
+  assert.equal(Object.hasOwn(checkpoint, "directory"), false);
+});
+
+test("扩展事件归档用户、助手和工具结果，不把旧正文注入 systemPrompt", async () => {
   let archive = historyIndex.emptyArchive();
   const settings = { historyIndexEnabled: true };
   const hooks = createHistoryHooks({
@@ -74,13 +83,26 @@ test("扩展事件按顺序归档用户、助手和工具结果，并在下一�
     now: () => 100,
   });
   const ctx = { cwd: "E:/Repo", sessionManager: { getSessionId: () => "s1" } };
-  await hooks.before_agent_start({ prompt: "实现缓存索引", systemPrompt: "base", turnId: "t1" }, ctx, settings);
+  assert.equal(await hooks.before_agent_start({ prompt: "实现缓存索引", systemPrompt: "base", turnId: "t1" }, ctx, settings), undefined);
   await hooks.message_end({ turnId: "t1", message: { id: "a1", role: "assistant", content: "已完成缓存索引" } }, ctx, settings);
   await hooks.tool_result({ turnId: "t1", toolName: "Read", details: { content: "main.cjs" }, toolCallId: "call1" }, ctx, settings);
-  const next = await hooks.before_agent_start({ prompt: "继续处理缓存索引", systemPrompt: "base", turnId: "t2" }, ctx, settings);
+  assert.equal(await hooks.before_agent_start({ prompt: "继续处理缓存索引", systemPrompt: "base", turnId: "t2" }, ctx, settings), undefined);
   assert.ok(historyIndex.stats(archive).records >= 4);
-  assert.match(next.systemPrompt, /Context Guard 历史索引召回/);
-  assert.match(next.systemPrompt, /待核验资料/);
+  assert.ok(historyIndex.searchArchive(archive, "main.cjs", { scope: "E:/Repo" }).some(hit => hit.role === "tool"));
+});
+
+test("工具结果提取支持空 details 回退、文本块数组和结构化字段", async () => {
+  let archive = historyIndex.emptyArchive();
+  const settings = { historyIndexEnabled: true };
+  const hooks = createHistoryHooks({ readSettings: () => settings, readArchive: async () => archive,
+    writeArchive: async value => { archive = value; }, now: () => 200 });
+  const ctx = { cwd: "E:/Repo", sessionManager: { getSessionId: () => "s-tools" } };
+  await hooks.before_agent_start({ prompt: "读取文件", turnId: "t1" }, ctx, settings);
+  await hooks.tool_result({ turnId: "t1", toolName: "Read", details: {},
+    content: [{ type: "text", text: "用户可见的文件内容" }], toolCallId: "call1" }, ctx, settings);
+  await hooks.tool_result({ turnId: "t1", toolName: "Bash", result: { stdout: "tests passed", stderr: "" }, toolCallId: "call2" }, ctx, settings);
+  assert.equal(historyIndex.searchArchive(archive, "文件内容", { scope: "E:/Repo" }).length > 0, true);
+  assert.equal(historyIndex.searchArchive(archive, "tests passed", { scope: "E:/Repo" }).some(hit => hit.role === "tool"), true);
 });
 
 test("索引关闭时不采集也不注入", async () => {
