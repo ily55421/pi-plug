@@ -29,7 +29,7 @@ function sessionIdOf(ctx) {
 
 function normalizeTodos(input) {
   if (!Array.isArray(input) || input.length > MAX_TODOS) {
-    fail("INVALID_TODOS", `todos 必须是数组，最多 ${MAX_TODOS} 项。`);
+    fail("INVALID_TODOS", `最多 ${MAX_TODOS} 项任务。`);
   }
   const notes = [];
   const todos = input.map((item, index) => {
@@ -37,11 +37,11 @@ function normalizeTodos(input) {
       fail("INVALID_TODOS", `第 ${index + 1} 项需要非空字符串 content。`);
     }
     const text = oneLine(item.content);
-    if (text.length > MAX_CONTENT) fail("INVALID_TODOS", `第 ${index + 1} 项超过 ${MAX_CONTENT} 字符，请缩短后重试。`);
+    if (text.length > MAX_CONTENT) fail("INVALID_TODOS", `任务 ${index + 1} 超长。`);
     const status = STATUSES.includes(item.status) ? item.status : "pending";
     const priority = PRIORITIES.includes(item.priority) ? item.priority : "medium";
-    if (status !== item.status) notes.push(`第 ${index + 1} 项状态已修正为 pending`);
-    if (priority !== item.priority && item.priority !== undefined) notes.push(`第 ${index + 1} 项优先级已修正为 medium`);
+    if (status !== item.status) notes.push(`任务 ${index + 1} 状态修正`);
+    if (priority !== item.priority && item.priority !== undefined) notes.push(`任务 ${index + 1} 优先级修正`);
     return { content: text, status, priority };
   });
   if (todos.filter((item) => item.status === "in_progress").length > 1) {
@@ -49,7 +49,6 @@ function normalizeTodos(input) {
   }
   return { todos, notes };
 }
-
 function summarize(todos) {
   const counts = { pending: 0, in_progress: 0, completed: 0, cancelled: 0 };
   for (const todo of todos) counts[todo.status] += 1;
@@ -62,7 +61,6 @@ function summarize(todos) {
     remainingCount: counts.pending + counts.in_progress,
   };
 }
-
 // 严格读取持久化会话：损坏即失败，不静默降级。expected.sessionId 用于核对文件归属。
 function validateSession(value, expected = {}) {
   if (!record(value)) fail("STATE_CORRUPT", "当前会话清单存储格式损坏，原数据未覆盖。");

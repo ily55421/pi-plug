@@ -13,11 +13,6 @@ function validateSnippet(value) {
   }
   return { id: value.id, title: value.title, text: value.text };
 }
-function presetBody(id) {
-  const preset = PRESETS.find((item) => item.id === id);
-  if (!preset) fail("WORKFLOW_UNKNOWN_PRESET", "不支持的工作流预设。");
-  return `本次工作流：${preset.title}\n${preset.instruction}${preset.output}\n${COMMON.batch}\n${COMMON.tasks}\n${COMMON.result}`;
-}
 function validateDraft(text) {
   if (typeof text !== "string" || text.length > LIMITS.draft) fail("WORKFLOW_DRAFT_LIMIT", "草稿必须为文本，且转换前后不超过 100000 字符。");
 }
@@ -26,12 +21,9 @@ function transform(text, action) {
   if (!record(action)) fail("WORKFLOW_INVALID_ACTION", "缺少草稿转换操作。");
   const { blocks, openFence } = scan(text);
   let selected, body, kind, id;
-  if (action.type === "preset") {
-    kind = "workflow"; id = action.id; body = presetBody(id);
-    selected = blocks.filter((block) => block.kind === kind);
-  } else if (action.type === "snippet") {
+  if (action.type === "snippet") {
     const snippet = validateSnippet(action.snippet);
-    kind = "snippet"; id = snippet.id; body = `快捷消息：${snippet.title}\n${snippet.text}`;
+    kind = "snippet"; id = snippet.id; body = snippet.text;
     selected = blocks.filter((block) => block.kind === kind && block.id === id);
   } else if (["clear", "clearSnippets"].includes(action.type)) {
     kind = action.type === "clear" ? "workflow" : "snippet";
@@ -43,4 +35,5 @@ function transform(text, action) {
   validateDraft(result);
   return result;
 }
+module.exports = { PRESETS, COMMON, DEFAULT_SNIPPETS, LIMITS, fail, record, validateSnippet, validateDraft, presetBody, blocksOf, transform };
 module.exports = { PRESETS, COMMON, DEFAULT_SNIPPETS, LIMITS, fail, record, validateSnippet, validateDraft, presetBody, blocksOf, transform };

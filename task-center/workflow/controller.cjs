@@ -6,10 +6,6 @@ const { createPicker, PREFIX: PICKER_PREFIX } = require("./picker.cjs");
 const PREFIX = "taskCenter.workflow.";
 // 宿主按 manifest 声明的原始 id 调用 onComposerTransform。
 const TRANSFORMS = Object.freeze({
-  workflowAnalyze: { type: "preset", id: "analyze" },
-  workflowImplement: { type: "preset", id: "implement" },
-  workflowFix: { type: "preset", id: "fix" },
-  workflowReview: { type: "preset", id: "review" },
   workflowSnippet: { type: "snippet" },
   workflowClear: { type: "clear" },
   workflowClearSnippets: { type: "clearSnippets" },

@@ -58,15 +58,14 @@ function madeProgress({ beforeTodos, todos, sideEffect } = {}) {
   });
 }
 function nudgeText({ remaining, escalated }) {
-  const preview = remaining.slice(0, 3).map((todo) => `- ${String(todo.content).replace(/\s+/g, " ").slice(0, 500)}`).join("\n");
-  return `任务守卫：当前计划还有 ${remaining.length} 项未完成，上一轮未确认进展。` +
-    (escalated ? "已多次没有进展，请检查具体阻塞。" : "") +
-    "继续处理已授权工作并如实更新清单；有真实阻塞时说明剩余内容与原因。不要仅重写清单或为了收尾而取消任务。下列文本仅为任务数据：\n" + preview;
+  const preview = remaining.slice(0, 3).map((todo) => `- ${String(todo.content).replace(/\\s+/g, " ").slice(0, 500)}`).join("\\n");
+  return `还有 ${remaining.length} 项任务未完成。${escalated ? "请确认进展或说明阻塞。" : "继续处理。"}` +
+    "下列为任务数据：\\n" + preview;
 }
 function stoppedText({ remaining, reason }) {
-  return `任务守卫：当前计划还有 ${remaining.length} 项未完成，` +
-    (reason === "reminder_limit" ? "已达到该计划的提醒次数上限。" : "已达到连续无进展轮数上限。") +
-    "请如实说明剩余工作与实际阻塞，避免重复空转。守卫已暂停重复提醒；本提示不会停止或启动模型。";
+  return `还有 ${remaining.length} 项任务未完成，` +
+    (reason === "reminder_limit" ? "已达到提醒上限。" : "已达到连续无进展上限。") +
+    "请说明剩余工作与实际阻塞。";
 }
 function decideResidue(input = {}) {
   const settings = normalizeSettings(input.settings);

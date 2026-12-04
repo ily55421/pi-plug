@@ -1,13 +1,13 @@
 # 任务中心（local.task-center）
 
-版本 **0.5.0**，要求 **PI-Desktop 0.23.0 或更新版本**。提供按会话隔离的任务清单、右侧进度视图、有界的无进展提醒，以及独立的工作流预设与快捷消息草稿转换。
+版本 **0.6.0**，要求 **PI-Desktop 0.23.0 或更新版本**。提供会话隔离的任务清单、进度视图、有界提醒，以及简洁的工作流标记插入。
 
 ## 工具与面板
 
 | 工具 | 行为 |
 |---|---|
-| `todo_write` | 替换调用会话的完整清单，返回摘要、`runId` 和 `revision`。最多 200 项，每项描述最多 500 个 UTF-16 码元，最多一项 `in_progress`。 |
-| `todo_read` | 默认返回一次完整清单和统计；`detail:"summary"` 只返回摘要。收尾前检查 `ok` 和 `remainingCount`。 |
+| `todo_write` | 替换调用会话的完整清单，返回摘要、`runId` 和 `revision`。最多 200 项，每项描述最多 500 字符，最多一项 `in_progress`。 |
+| `todo_read` | 默认返回完整清单和统计；`detail:"summary"` 只返回摘要。收尾前检查 `ok` 和 `remainingCount`。 |
 | `todo_history` | 只读查看各会话清单占用、归档状态与总容量。永久清理须由用户手动运行 `taskCenter.purgeArchived` 命令。 |
 | `todo_guard_status` | Agent 扩展提供的只读状态：当前计划、预算、待投递提醒、读取错误、容量与存储指标。 |
 
@@ -75,19 +75,17 @@
 
 设置：`guardEnabled` 默认 true；`maxNudges` 为每计划实际提醒上限，默认 10（1–50）；`stallLimit` 为连续无进展结束次数上限，默认 3（1–10），第 N 次即命中；`maxStoredSessions` 为保留的最近会话数，默认 100（1–1000）。守卫计数保存在 Runner 内存，重载插件或关闭会话会重置；超过 30 分钟没有活动、且不在运行、没有待投递提醒的会话状态会被回收，最多同时保留 100 个会话状态（当前会话始终保留）。
 
-## 工作流与快捷消息
+## 工作流标记
 
-工作流独立于任务清单：配置损坏或关闭不会影响 `todo_*` 工具。所有转换都只作用于宿主传入的当前草稿，不发送消息、不调用模型；宿主负责撤销。
+工作流提供简洁的标记插入功能，不插入冗长提示词。所有转换只作用于宿主传入的当前草稿，不发送消息、不调用模型；宿主负责撤销。
 
 | 转换（manifest id） | 行为 |
 |---|---|
-| `workflowAnalyze` / `workflowImplement` / `workflowFix` / `workflowReview` | 追加对应预设块；已有工作流块时替换，重复选择同一预设不变。 |
-| `workflowSnippet` | 打开快捷消息选择面板，选择后追加该消息块；同一消息不重复插入。取消、关闭面板或 100 秒内未选择时草稿不变。 |
-| `workflowClear` / `workflowClearSnippets` | 移除全部工作流块或快捷消息块，其余文字逐字保留。不读取配置，配置损坏或关闭时也可用。 |
+| `workflowAnalyze` / `workflowImplement` / `workflowFix` / `workflowReview` | 插入对应工作流标记块 |
+| `workflowSnippet` | 选择快捷消息后插入消息标记块 |
+| `workflowClear` / `workflowClearSnippets` | 移除全部工作流标记或快捷消息标记 |
 
-插件文本块带首尾标记与内容摘要（`<!-- task-center:workflow:v1:<id>:<hash>:<sep> -->`）。只识别代码围栏之外、行首的完整块。块被手工修改、标记损坏或边界重叠时拒绝转换，原文不变（`WORKFLOW_BLOCK_EDITED` / `WORKFLOW_BLOCK_INVALID`）。草稿存在未闭合代码围栏时拒绝新增（`WORKFLOW_OPEN_FENCE`）。转换前后均不超过 100000 字符。
-
-**选择面板**：宿主没有原生选择列表 API，因此 `workflowSnippet` 用 `pi.ui.openPanel` 打开 `renderer/picker.html`，转换调用在插件进程中挂起，直到面板回传结果。面板通过 `taskCenter.workflow.picker.pending` 读取一次性令牌和候选快照，`choose` 只接受令牌与消息 id，正文始终取自插件侧快照。新的转换请求会结束旧请求；已打开的面板被宿主聚焦而不重载，因此面板在聚焦、可见时以及每 3 秒重新读取待选请求。用户直接关闭窗口时，面板在 `pagehide` 中同步发送取消。挂起上限 100 秒，低于宿主 110 秒的转换预算。插件卸载时挂起请求按取消结束。选择期间配置版本变化时拒绝插入（`WORKFLOW_REVISION_CONFLICT`），需重新选择。
+插件文本块使用标记格式 `<!-- task-center:workflow:<id> -->` 或 `<!-- task-center:snippet:<id> -->`，支持清晰识别和移除。
 
 **管理视图**：右侧「工作流」视图（命令 `taskCenter.workflow.open`）编辑开关与快捷消息（最多 20 条；标题 1–24、正文 1–500 个 UTF-16 码元；不能包含保留标记），支持新增、编辑、删除、排序和预设预览。保存携带 `expectedRevision`；冲突或失败时保留本地编辑。
 

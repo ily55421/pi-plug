@@ -2,18 +2,18 @@
   "schemaVersion": 1,
   "id": "local.task-center",
   "name": "任务中心",
-  "version": "0.5.0",
-  "description": "按会话隔离的任务清单与独立工作流助手：四个本地预设、可编辑快捷消息、草稿替换去重与原生撤销。保留计划版本、归档和有界残留提醒；不调用模型，不自动续跑。",
+  "version": "0.6.0",
+  "description": "会话隔离的任务清单与工作流助手。",
   "i18n": {
     "en": {
       "name": "Task Center",
-      "description": "Session-isolated tasks plus local workflow presets, editable quick messages and undoable draft transformations. Existing revisions, archives and bounded reminders remain independent. No model calls or automatic continuation.",
-      "safetyNotes": "Tasks and workflow.json are stored in this plugin's private directory. Workflow actions transform only the draft supplied by the host; the message picker does not send messages. No project files, network, clipboard or credentials are accessed. No model calls or automatic continuation. Existing unscoped tasks are preserved."
+      "description": "Session-isolated task lists and workflow assistant.",
+      "safetyNotes": "Tasks and workflow.json stored in plugin's private directory. No model calls or automatic continuation."
     },
     "zh-CN": {
       "name": "任务中心",
-      "description": "按会话隔离的任务清单与独立工作流助手：四个本地预设、可编辑快捷消息、草稿替换去重与原生撤销。保留计划版本、归档和有界残留提醒；不调用模型，不自动续跑。",
-      "safetyNotes": "任务与 workflow.json 只保存在本插件私有目录。工作流只转换宿主提供的草稿，消息选择面板不发送消息。不读取项目文件，不联网，不碰剪贴板与凭据，不调用模型，不自动续跑。旧版无会话归属清单保留原样。"
+      "description": "会话隔离的任务清单与工作流助手。",
+      "safetyNotes": "任务与 workflow.json 保存在插件私有目录。不调用模型，不自动续跑。"
     }
   },
   "author": "local",
@@ -28,10 +28,6 @@
       { "id": "workflows", "title": { "en": "Workflows", "zh-CN": "工作流" }, "entry": "renderer/workflow.html", "order": 16 }
     ],
     "composerTransforms": [
-      { "id": "workflowAnalyze", "title": { "en": "Task Center: Analyze", "zh-CN": "任务中心：分析定位" }, "undoTitle": { "en": "Undo workflow", "zh-CN": "撤销工作流转换" } },
-      { "id": "workflowImplement", "title": { "en": "Task Center: Implement", "zh-CN": "任务中心：实现功能" }, "undoTitle": { "en": "Undo workflow", "zh-CN": "撤销工作流转换" } },
-      { "id": "workflowFix", "title": { "en": "Task Center: Fix", "zh-CN": "任务中心：修复问题" }, "undoTitle": { "en": "Undo workflow", "zh-CN": "撤销工作流转换" } },
-      { "id": "workflowReview", "title": { "en": "Task Center: Review", "zh-CN": "任务中心：审查改动" }, "undoTitle": { "en": "Undo workflow", "zh-CN": "撤销工作流转换" } },
       { "id": "workflowSnippet", "title": { "en": "Task Center: Insert quick message", "zh-CN": "任务中心：插入快捷消息" }, "undoTitle": { "en": "Undo quick message", "zh-CN": "撤销快捷消息转换" } },
       { "id": "workflowClear", "title": { "en": "Task Center: Clear workflow", "zh-CN": "任务中心：清除工作流" }, "undoTitle": { "en": "Restore workflow", "zh-CN": "恢复工作流" } },
       { "id": "workflowClearSnippets", "title": { "en": "Task Center: Clear quick messages", "zh-CN": "任务中心：清除快捷消息" }, "undoTitle": { "en": "Restore quick messages", "zh-CN": "恢复快捷消息" } }
@@ -51,10 +47,12 @@
           "additionalProperties": false,
           "properties": {
             "todos": {
-              "type": "array", "maxItems": 200,
+              "type": "array",
+              "maxItems": 200,
               "description": "本会话完整清单，按执行顺序排列。空数组清空清单。",
               "items": {
-                "type": "object", "additionalProperties": false,
+                "type": "object",
+                "additionalProperties": false,
                 "properties": {
                   "content": { "type": "string", "minLength": 1, "maxLength": 500, "description": "简洁、可验证的任务描述。" },
                   "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"] },
@@ -75,7 +73,8 @@
         "risk": "low",
         "planSafeActions": ["read"],
         "schema": {
-          "type": "object", "additionalProperties": false,
+          "type": "object",
+          "additionalProperties": false,
           "properties": {
             "action": { "type": "string", "enum": ["read"], "description": "计划模式读取时显式传 read。" },
             "detail": { "type": "string", "enum": ["full", "summary"], "description": "默认为 full。" }
@@ -88,7 +87,8 @@
         "risk": "low",
         "planSafeActions": ["list"],
         "schema": {
-          "type": "object", "additionalProperties": false,
+          "type": "object",
+          "additionalProperties": false,
           "properties": {
             "action": { "type": "string", "enum": ["list"], "description": "只读列出历史与容量。" }
           }
