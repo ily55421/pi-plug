@@ -1,13 +1,13 @@
 # 快速 Shell（`local.fastsh`）
 
-PI-Desktop 的常驻 POSIX 命令通道。`main.js` 通过 stdio 驱动随插件发布的 Go daemon，内嵌 `mvdan.cc/sh/v3`。适合轻量只读检查和简单管道，省去每次启动 PowerShell 的开销。内置命令仅实现常用选项，长构建、交互和 PowerShell 脚本使用其他通道。
+PI-Desktop 的常驻 POSIX 命令通道。`main.js` 通过 stdio 驱动随插件发布的 Go daemon，内嵌 `mvdan.cc/sh/v3`。适合短 POSIX 命令、统计和简单管道，省去每次启动 PowerShell 的开销。内置命令仅实现常用选项，长构建、交互和 PowerShell 脚本使用其他通道。
 
 ## 使用
 
-先用 `ToolSearch("fastsh_run")` 激活工具。使用 POSIX 语法和正斜杠路径。
+普通读文件、搜内容或找文件优先用 `Read`、`Grep`、`Glob`。已选定 `fastsh_run` 且当前不可调用时，才用 `ToolSearch("fastsh_run")` 激活。使用 POSIX 语法和正斜杠路径。
 
 ```json
-{"commands":["ls -la","wc -l src/main.go","head -n 5 package.json"],"batchTimeoutMs":10000}
+{"commands":["wc -l src/main.go","wc -c package.json"],"batchTimeoutMs":10000}
 ```
 
 - `command` 运行一条；非空 `commands` 优先，最多 20 条。批量只节省宿主调用，daemon 仍串行逐条执行，`results[]` 保留输入顺序，普通失败不短路。需要失败即停时用独立调用，或在单条命令中使用 `&&`。
@@ -44,3 +44,7 @@ node tests/plugin.test.cjs
 `coreutils_test.go` 覆盖流式计数、长行、tail 环形缓冲和流式复制。发布前必须用上述固定参数重建 `bin/fastsh.exe`，再运行全部测试，避免随包二进制与 Go 源码漂移。
 
 PI-Desktop 安装清单使用 `PluginCheck` 验证，发布时使用 `PluginPack`。性能测量区分 daemon 耗时、插件往返和宿主端到端；`timings.daemonMs` 为 daemon 内部毫秒计时，`timings.pluginMs` 为该条插件响应耗时，`cwdMs` 为解析工作区耗时。比较并发吞吐应使用整批墙钟，不能直接用单条宿主日志计时相减。
+
+## 变更说明
+
+- `0.2.4`：仅调整工具选型描述、技能指引和示例；执行语义、权限和输出预算不变。

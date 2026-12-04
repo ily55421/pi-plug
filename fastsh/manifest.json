@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.fastsh",
   "name": "快速 Shell",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "常驻 POSIX 快速通道：轻量检查与管道优先，支持保序批量、执行状态和输出截断标记。",
   "i18n": {
     "en": {
@@ -24,20 +24,20 @@
     "agentTools": [
       {
         "name": "fastsh_run",
-        "description": "Run lightweight POSIX commands in a resident daemon. Use forward slashes and POSIX syntax (ls, cat, grep, find, wc, head, tail, stat, pwd). Use commands[] for up to 20 ordered commands: failures do not short-circuit and results retain input order. The batch has a total deadline and an 8 MiB text output budget. PowerShell and long tasks belong in the appropriate PowerShell or Bash tool. If executionState is unknown, do not retry automatically; fallback=true means the command was not started. Correct invalid cwd rather than repeating it.",
+        "description": "Run short POSIX commands, counts, and simple pipelines in a resident daemon. Prefer Read, Grep, or Glob for ordinary file reads, content searches, or file discovery. Use commands[] for up to 20 commands in the same working directory: execution is sequential, results retain input order, and ordinary failures do not short-circuit. The batch has a total deadline and an 8 MiB text output budget. Use the appropriate PowerShell tool for PowerShell commands and Bash for long tasks. If executionState is unknown, do not retry automatically; fallback=true only confirms the command did not start. Check fallbackReason before switching tools; fix an invalid cwd first.",
         "risk": "medium",
         "schema": {
           "type": "object",
           "properties": {
             "command": {
               "type": "string",
-              "description": "The POSIX command to run, e.g. 'ls -la' or 'cat package.json | head -20'. Use forward-slash paths and POSIX syntax."
+              "description": "The POSIX command to run, e.g. 'wc -l src/main.go'. Use forward-slash paths and POSIX syntax."
             },
             "commands": {
               "type": "array",
               "items": { "type": "string" },
               "maxItems": 20,
-              "description": "Ordered batch of up to 20 POSIX commands. Takes precedence over command if non-empty; failures do not short-circuit."
+              "description": "Sequential batch of up to 20 POSIX commands. Takes precedence over command if non-empty; results retain input order and ordinary failures do not short-circuit."
             },
             "batchTimeoutMs": {
               "type": "number",
