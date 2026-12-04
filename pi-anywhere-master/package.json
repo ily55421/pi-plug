@@ -1,0 +1,72 @@
+{
+  "name": "pi-anywhere",
+  "version": "0.7.0",
+  "description": "Native remote mobile Web Chat interface for Pi Coding Agent via Cloudflare Tunnel",
+  "type": "module",
+  "bin": {
+    "pi-anywhere": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc && mkdir -p dist/public && cp -r src/public/* dist/public/",
+    "dev": "tsx src/cli.ts",
+    "prepublishOnly": "npm run build",
+    "build:desktop": "tsc -p tsconfig.desktop.json && node scripts/build-desktop.mjs",
+    "test:desktop": "node --test tests/desktop.test.mjs tests/panel.test.mjs"
+  },
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-agent",
+    "coding-agent",
+    "remote",
+    "mobile",
+    "web-chat",
+    "cloudflared",
+    "tunnel"
+  ],
+  "pi": {
+    "extensions": [
+      "./dist/index.js"
+    ]
+  },
+  "author": "Feng-H",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Feng-H/pi-anywhere.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Feng-H/pi-anywhere/issues"
+  },
+  "homepage": "https://github.com/Feng-H/pi-anywhere#readme",
+  "dependencies": {
+    "chalk": "^6.0.0",
+    "cloudflared": "^0.7.3",
+    "commander": "^15.0.0",
+    "qrcode-terminal": "^0.12.0",
+    "ws": "^8.21.3"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "^1.5.1",
+    "@earendil-works/pi-coding-agent": "^1.5.1",
+    "@types/node": "^26.5.1",
+    "@types/qrcode-terminal": "^0.12.2",
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.25.12",
+    "tsx": "^4.23.13",
+    "typescript": "^7.0.2"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  }
+}

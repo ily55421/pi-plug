@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "id": "local.pi-anywhere",
+  "name": "Pi Anywhere 手机远程",
+  "version": "0.8.0",
+  "description": "在右侧面板管理手机局域网远程访问：查看运行状态与二维码、启停服务、可视化配置端口与监听范围。手机浏览器可实时查看并操作当前 PI-Desktop 会话。",
+  "i18n": {
+    "en": {
+      "name": "Pi Anywhere Mobile Remote",
+      "description": "Manage LAN mobile access from the right-hand panel: see the live status and QR code, start or stop the service, and configure the port and listen scope visually. A phone browser then mirrors and drives the current PI-Desktop session.",
+      "safetyNotes": "Declares agent.extension, so the extension module runs inside the Agent sidecar with the agent's own trust. The service listens on 0.0.0.0 (all interfaces) unless LAN access is turned off in the panel, and every request is gated by a random 24-hex token embedded in the URL; anyone on the same network who has that URL can read the bound session and send messages to it. The server starts only from the panel, the /anywhere command, or the opt-in auto-start setting, and stops on stop or when the sidecar exits. No public tunnel and no outbound network calls. shell.openExternal and clipboard write are used only when you press the matching panel button."
+    },
+    "zh-CN": {
+      "name": "Pi Anywhere 手机远程",
+      "description": "在右侧面板管理手机局域网远程访问：查看运行状态与二维码、启停服务、可视化配置端口与监听范围。手机浏览器可实时查看并操作当前 PI-Desktop 会话。",
+      "safetyNotes": "声明 agent.extension，扩展模块在 Agent sidecar 内以 agent 自身的信任级别运行。除非在面板里关闭局域网访问，服务监听 0.0.0.0（所有网卡），所有请求都由 URL 中随机的 24 位十六进制 token 校验；同一网络内拿到该 URL 的人都能读取绑定会话并向其发消息。服务只会由面板、/anywhere 命令或你开启的自动启动设置启动，停止或 sidecar 退出时结束。不建立公网隧道，不主动外连。仅在你点击对应面板按钮时才调用 shell.openExternal 与剪贴板写入。"
+    }
+  },
+  "author": "Feng-H（PI-Desktop 适配：local）",
+  "license": "MIT",
+  "homepage": "https://github.com/Feng-H/pi-anywhere",
+  "categories": [
+    "productivity"
+  ],
+  "main": "main.cjs",
+  "contributes": {
+    "agentExtensions": [
+      "dist-desktop/index.mjs"
+    ],
+    "views": [
+      {
+        "id": "anywhere",
+        "title": { "zh-CN": "手机远程", "en": "Mobile Remote" },
+        "icon": "browser",
+        "entry": "renderer/index.html",
+        "order": 46
+      }
+    ],
+    "commands": [
+      {
+        "id": "pi-anywhere.open",
+        "title": "Pi Anywhere：打开手机远程面板",
+        "keywords": ["手机", "远程", "扫码", "anywhere", "mobile", "qr", "局域网"]
+      }
+    ],
+    "settings": [
+      {
+        "key": "port",
+        "title": "监听端口",
+        "description": "手机访问用的端口。0 表示每次启动随机分配；固定端口便于手机收藏地址和配置防火墙规则。下次启动生效。",
+        "type": "number",
+        "default": 0,
+        "scope": "plugin"
+      },
+      {
+        "key": "lanEnabled",
+        "title": "允许局域网访问",
+        "description": "关闭后只监听 127.0.0.1，手机无法连接（仅用于本机浏览器调试）。下次启动生效。",
+        "type": "boolean",
+        "default": true,
+        "scope": "plugin"
+      },
+      {
+        "key": "autoStart",
+        "title": "打开会话时自动启动",
+        "description": "开启后，会话加载插件即启动服务并绑定当前会话，无需输入 /anywhere。",
+        "type": "boolean",
+        "default": false,
+        "scope": "plugin"
+      }
+    ]
+  },
+  "permissions": [
+    "agent.extension",
+    "ui.view",
+    "shell.openExternal",
+    "clipboard.write"
+  ],
+  "engines": {
+    "piDesktop": ">=0.15.1-beta.7"
+  },
+  "activationEvents": [
+    "onStartup",
+    "onCommand:pi-anywhere.open"
+  ]
+}

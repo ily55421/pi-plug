@@ -1,0 +1,1716 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Pi Anywhere - 远程工作台</title>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <style>
+    :root {
+      --bg-primary: #0a0d14;
+      --bg-secondary: #121824;
+      --bg-card: #182030;
+      --bg-input: #1b2438;
+      --border-color: rgba(255, 255, 255, 0.08);
+      --border-focus: #3b82f6;
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --accent-blue: #3b82f6;
+      --accent-green: #10b981;
+      --accent-amber: #f59e0b;
+      --accent-red: #ef4444;
+      --user-bubble: #1e3a8a;
+      --code-bg: #0d1117;
+      --safe-bottom: env(safe-area-inset-bottom, 16px);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--bg-primary);
+      color: var(--text-primary);
+      height: 100vh;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* 顶部导航栏 */
+    header {
+      flex-shrink: 0;
+      background-color: var(--bg-secondary);
+      border-bottom: 1px solid var(--border-color);
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      z-index: 10;
+    }
+
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .app-title {
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: -0.02em;
+      background: linear-gradient(135deg, #60a5fa, #a78bfa);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .badge-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.72rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-color);
+      color: var(--text-secondary);
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent-green);
+    }
+    .dot.thinking {
+      background: var(--accent-amber);
+      animation: pulse 1.2s infinite;
+    }
+    .dot.offline {
+      background: var(--accent-red);
+    }
+    .dot.waiting {
+      background: var(--accent-amber);
+      animation: pulse 1.2s infinite;
+    }
+
+    /* 顶部上下文用量条 */
+    #ctx-bar {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 16px 6px;
+      background: var(--bg-secondary);
+      border-bottom: 1px solid var(--border-color);
+      font-size: 0.66rem;
+      color: var(--text-muted);
+      z-index: 9;
+    }
+    .ctx-track {
+      flex: 1;
+      height: 4px;
+      border-radius: 2px;
+      background: rgba(255,255,255,0.08);
+      overflow: hidden;
+    }
+    .ctx-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent-blue);
+      transition: width .4s ease, background .3s;
+      border-radius: 2px;
+    }
+    .ctx-fill.warn { background: var(--accent-amber); }
+    .ctx-fill.danger { background: var(--accent-red); }
+    #ctx-compact-btn {
+      border: 1px solid var(--border-color);
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 0.64rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    #ctx-compact-btn:active { color: var(--text-primary); }
+
+    /* 公网地址更新横幅 */
+    #public-url-banner {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 16px;
+      background: rgba(245, 158, 11, 0.12);
+      border-bottom: 1px solid var(--border-color);
+      font-size: 0.72rem;
+      color: var(--accent-amber);
+    }
+    #public-url-banner a { color: var(--accent-blue); text-decoration: underline; word-break: break-all; }
+    #public-url-banner button {
+      margin-left: auto;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 0.8rem;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    /* 思考等级标签 */
+    #thinking-display { max-width: 96px; }
+
+    /* 图片上传与气泡内图片 */
+    footer { flex-direction: column; align-items: stretch; }
+    .composer-row { display: flex; align-items: flex-end; gap: 8px; width: 100%; }
+    .action-circle-btn.attach {
+      background: transparent;
+      color: var(--text-secondary);
+      border: 1px solid var(--border-color);
+      font-size: 1rem;
+    }
+    .action-circle-btn.attach:active { color: var(--text-primary); }
+    #image-preview-strip {
+      display: none;
+      gap: 8px;
+      padding: 0 0 8px;
+      width: 100%;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    #image-preview-strip::-webkit-scrollbar { display: none; }
+    .img-preview-item {
+      position: relative;
+      flex-shrink: 0;
+      width: 54px;
+      height: 54px;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--border-color);
+    }
+    .img-preview-item img { width: 100%; height: 100%; object-fit: cover; }
+    .img-preview-item button {
+      position: absolute;
+      top: 0; right: 0;
+      width: 18px; height: 18px;
+      border: none;
+      border-radius: 0 0 0 8px;
+      background: rgba(0,0,0,0.55);
+      color: #fff;
+      font-size: 0.65rem;
+      cursor: pointer;
+    }
+    .bubble-images {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .bubble-images img {
+      width: 100%;
+      max-height: 200px;
+      object-fit: cover;
+      border-radius: 8px;
+      border: 1px solid var(--border-color);
+      display: block;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(1.2); }
+    }
+
+    .model-tag {
+      font-size: 0.7rem;
+      color: var(--text-secondary);
+      max-width: 140px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-color);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: background 0.2s;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    .model-tag:active {
+      background: rgba(255, 255, 255, 0.12);
+    }
+    .model-tag svg {
+      flex-shrink: 0;
+      opacity: 0.7;
+    }
+
+    /* 模型选择抽屉 */
+    .sheet-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.55);
+      z-index: 100;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s;
+    }
+    .sheet-overlay.show {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .model-sheet {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      max-height: 72vh;
+      background: var(--bg-secondary);
+      border-top: 1px solid var(--border-color);
+      border-radius: 18px 18px 0 0;
+      z-index: 101;
+      display: flex;
+      flex-direction: column;
+      transform: translateY(100%);
+      transition: transform 0.28s cubic-bezier(0.32, 0.72, 0.16, 1);
+      padding-bottom: var(--safe-bottom);
+      box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.5);
+    }
+    .model-sheet.show {
+      transform: translateY(0);
+    }
+
+    .sheet-handle {
+      width: 40px;
+      height: 4px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.18);
+      margin: 10px auto 6px;
+      flex-shrink: 0;
+    }
+
+    .sheet-title {
+      text-align: center;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      padding: 2px 16px 10px;
+      flex-shrink: 0;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .model-list {
+      flex: 1;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding: 8px 12px 16px;
+    }
+
+    .provider-group-label {
+      font-size: 0.68rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      padding: 12px 8px 6px;
+    }
+
+    .model-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 12px;
+      border-radius: 12px;
+      cursor: pointer;
+      transition: background 0.15s;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    .model-item:active {
+      background: rgba(255, 255, 255, 0.07);
+    }
+    .model-item.selected {
+      background: rgba(59, 130, 246, 0.14);
+      border: 1px solid rgba(59, 130, 246, 0.45);
+    }
+    .model-item.pending {
+      opacity: 0.5;
+      pointer-events: none;
+    }
+
+    .model-item-info {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .model-item-name {
+      font-size: 0.88rem;
+      color: var(--text-primary);
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .model-item-id {
+      font-size: 0.68rem;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .model-item-check {
+      flex-shrink: 0;
+      color: var(--accent-blue);
+      font-size: 1rem;
+      font-weight: 700;
+    }
+    .model-item-tag {
+      flex-shrink: 0;
+      font-size: 0.6rem;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(167, 139, 250, 0.15);
+      color: #a78bfa;
+      border: 1px solid rgba(167, 139, 250, 0.3);
+    }
+
+    .model-empty {
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 0.8rem;
+      padding: 32px 16px;
+    }
+
+    /* 聊天消息区 */
+    #messages-container {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .message-wrapper {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      width: 100%;
+    }
+
+    .message-wrapper.user {
+      align-items: flex-end;
+    }
+
+    .message-wrapper.assistant,
+    .message-wrapper.system {
+      align-items: flex-start;
+    }
+
+    .bubble {
+      max-width: 90%;
+      padding: 10px 14px;
+      border-radius: 16px;
+      font-size: 0.95rem;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+
+    .user .bubble {
+      background-color: var(--user-bubble);
+      color: #fff;
+      border-bottom-right-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .assistant .bubble {
+      background-color: var(--bg-card);
+      color: var(--text-primary);
+      border-bottom-left-radius: 4px;
+      border: 1px solid var(--border-color);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+    }
+
+    .system .bubble {
+      background: transparent;
+      border: 1px dashed var(--border-color);
+      color: var(--text-muted);
+      font-size: 0.8rem;
+      margin: 0 auto;
+      text-align: center;
+      border-radius: 8px;
+      padding: 4px 12px;
+    }
+
+    /* Markdown 元素样式 */
+    .bubble p {
+      margin-bottom: 8px;
+    }
+    .bubble p:last-child {
+      margin-bottom: 0;
+    }
+
+    .bubble pre {
+      background-color: var(--code-bg);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 10px;
+      overflow-x: auto;
+      margin: 8px 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.85rem;
+      line-height: 1.4;
+    }
+
+    .bubble code {
+      background-color: rgba(255, 255, 255, 0.08);
+      padding: 2px 5px;
+      border-radius: 4px;
+      font-size: 0.88em;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    .bubble pre code {
+      background-color: transparent;
+      padding: 0;
+    }
+
+    /* 工具调用折叠栏 */
+    .tool-box {
+      width: 100%;
+      margin: 6px 0;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      overflow: hidden;
+      font-size: 0.82rem;
+    }
+
+    .tool-header {
+      padding: 6px 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      cursor: pointer;
+      background: rgba(255, 255, 255, 0.02);
+      user-select: none;
+    }
+
+    .tool-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+    .tool-title .tool-tag {
+      color: var(--accent-blue);
+      font-weight: 600;
+    }
+
+    .tool-body {
+      display: none;
+      padding: 8px 10px;
+      border-top: 1px solid var(--border-color);
+      background: var(--code-bg);
+      max-height: 220px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem;
+      color: #cbd5e1;
+    }
+
+    .tool-box.open .tool-body {
+      display: block;
+    }
+
+    /* 打字机光标 */
+    .typing-cursor {
+      display: inline-block;
+      width: 6px;
+      height: 14px;
+      background-color: var(--accent-blue);
+      vertical-align: middle;
+      margin-left: 4px;
+      animation: blink 0.9s infinite;
+    }
+
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0; }
+    }
+
+    /* 快捷指令条 */
+    .quick-actions {
+      display: flex;
+      gap: 8px;
+      padding: 6px 12px;
+      overflow-x: auto;
+      background: var(--bg-secondary);
+      border-top: 1px solid var(--border-color);
+      white-space: nowrap;
+      scrollbar-width: none;
+    }
+    .quick-actions::-webkit-scrollbar {
+      display: none;
+    }
+
+    .action-btn {
+      padding: 4px 10px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 999px;
+      color: var(--text-secondary);
+      font-size: 0.75rem;
+      cursor: pointer;
+    }
+    .action-btn:active {
+      background: var(--bg-input);
+      color: var(--text-primary);
+    }
+
+    /* 底部输入框 */
+    footer {
+      flex-shrink: 0;
+      background-color: var(--bg-secondary);
+      border-top: 1px solid var(--border-color);
+      padding: 8px 12px calc(8px + var(--safe-bottom));
+      display: flex;
+      align-items: flex-end;
+      gap: 8px;
+      z-index: 10;
+    }
+
+    .input-container {
+      flex: 1;
+      background-color: var(--bg-input);
+      border: 1px solid var(--border-color);
+      border-radius: 20px;
+      padding: 6px 14px;
+      display: flex;
+      align-items: center;
+      transition: border-color 0.2s;
+    }
+
+    .input-container:focus-within {
+      border-color: var(--border-focus);
+    }
+
+    #chat-input {
+      width: 100%;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--text-primary);
+      font-size: 0.95rem;
+      resize: none;
+      max-height: 120px;
+      line-height: 1.4;
+      font-family: inherit;
+    }
+
+    #chat-input::placeholder {
+      color: var(--text-muted);
+    }
+
+    .action-circle-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      border: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      background-color: var(--accent-blue);
+      color: #fff;
+      font-size: 1.1rem;
+      transition: all 0.2s;
+      flex-shrink: 0;
+    }
+
+    .action-circle-btn.abort {
+      background-color: var(--accent-red);
+    }
+
+    .action-circle-btn:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    /* 浮动回到底部按钮 */
+    #scroll-down-btn {
+      display: none;
+      position: absolute;
+      right: 16px;
+      bottom: 90px;
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      color: var(--text-secondary);
+      box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 20;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 顶部导航 -->
+  <header>
+    <div class="header-left">
+      <span class="app-title">Pi Anywhere</span>
+      <div id="connection-badge" class="badge-status">
+        <span id="connection-dot" class="dot"></span>
+        <span id="connection-text">已连接</span>
+      </div>
+    </div>
+    <div style="display:flex; align-items:center; gap:6px;">
+      <div class="model-tag" id="thinking-display" onclick="openThinkingSheet()" style="display:none"><span id="thinking-text">🧠 -</span>
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="none">
+          <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="model-tag" id="model-display" onclick="openModelSheet()"><span id="model-text">...</span>
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="none">
+          <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+    </div>
+  </header>
+
+  <!-- 上下文用量条 -->
+  <div id="ctx-bar">
+    <div class="ctx-track"><div class="ctx-fill" id="ctx-fill"></div></div>
+    <span id="cost-text" style="display:none"></span>
+    <span id="ctx-text">—</span>
+    <button id="ctx-compact-btn" onclick="requestCompact()">压缩</button>
+  </div>
+
+  <!-- 公网地址更新横幅（隧道重连后局域网客户端可见） -->
+  <div id="public-url-banner" style="display:none">
+    <span>🌐 公网地址已更新</span>
+    <a id="public-url-link" href="#">点此切换</a>
+    <button onclick="dismissPublicBanner()">✕</button>
+  </div>
+
+  <!-- 消息内容区 -->
+  <div id="messages-container"></div>
+
+  <!-- 回到底部浮钮 -->
+  <button id="scroll-down-btn" onclick="scrollToBottom(true)">↓</button>
+
+  <!-- 快捷指令栏 -->
+  <div class="quick-actions">
+    <button class="action-btn" id="qa-help" onclick="insertPrompt('/help')">/help</button>
+    <button class="action-btn" id="qa-tree" onclick="openTreeSheet()">🔀 分支</button>
+    <button class="action-btn" id="qa-new" onclick="requestNewSession()">✨ 新会话</button>
+    <button class="action-btn" onclick="sendPrompt('请继续')">请继续</button>
+    <button class="action-btn" onclick="sendPrompt('帮我运行测试并检查结果')">运行测试</button>
+  </div>
+
+  <!-- 底部输入栏 -->
+  <footer>
+    <div id="image-preview-strip"></div>
+    <div class="composer-row">
+      <button class="action-circle-btn attach" id="attach-btn" onclick="pickImages()" title="添加图片">📎</button>
+      <div class="input-container">
+        <textarea id="chat-input" rows="1" placeholder="与 Pi 对话，或输入 /命令..."></textarea>
+      </div>
+      <button id="send-btn" class="action-circle-btn" onclick="handleSendAction()">
+        <span id="send-icon">↑</span>
+      </button>
+    </div>
+  </footer>
+
+  <input type="file" id="image-input" accept="image/*" multiple style="display:none">
+
+  <!-- 模型选择抽屉 -->
+  <div class="sheet-overlay" id="model-sheet-overlay" onclick="closeModelSheet()"></div>
+  <div class="model-sheet" id="model-sheet">
+    <div class="sheet-handle"></div>
+    <div class="sheet-title">选择模型</div>
+    <div class="model-list" id="model-list"></div>
+  </div>
+
+  <!-- 思考等级抽屉 -->
+  <div class="sheet-overlay" id="thinking-sheet-overlay" onclick="closeThinkingSheet()"></div>
+  <div class="model-sheet" id="thinking-sheet">
+    <div class="sheet-handle"></div>
+    <div class="sheet-title">思考等级</div>
+    <div class="model-list" id="thinking-list"></div>
+  </div>
+
+  <!-- 会话树抽屉 -->
+  <div class="sheet-overlay" id="tree-sheet-overlay" onclick="closeTreeSheet()"></div>
+  <div class="model-sheet" id="tree-sheet">
+    <div class="sheet-handle"></div>
+    <div class="sheet-title">会话分支 · 点选切换</div>
+    <div class="model-list" id="tree-list"></div>
+  </div>
+
+  <script>
+    // 基础状态
+    let ws = null;
+    let isIdle = true;
+    let activeAssistantMsgId = null;
+    let activeAssistantText = "";
+    let autoScroll = true;
+    let availableModels = [];
+    // 宿主能力开关（PI-Desktop 版会下发 false 的项；pi CLI 不下发 = 全部支持）
+    let capabilities = {};
+    let hostNoticeShown = false;
+
+    function capabilityOn(name) {
+      return capabilities[name] !== false;
+    }
+
+    function applyCapabilities(caps) {
+      capabilities = caps && typeof caps === "object" ? caps : {};
+      const toggle = (id, on) => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = on ? "" : "none";
+      };
+      toggle("qa-help", capabilityOn("slashCommands"));
+      toggle("qa-tree", capabilityOn("tree"));
+      toggle("qa-new", capabilityOn("newSession"));
+      toggle("attach-btn", capabilityOn("images"));
+      const modelTag = document.getElementById("model-display");
+      if (modelTag) {
+        const canSwitch = capabilityOn("modelSwitch");
+        modelTag.onclick = canSwitch ? openModelSheet : null;
+        modelTag.style.cursor = canSwitch ? "" : "default";
+        const chevron = modelTag.querySelector("svg");
+        if (chevron) chevron.style.display = canSwitch ? "" : "none";
+      }
+      if (!capabilityOn("slashCommands")) {
+        document.getElementById("chat-input").placeholder = "与 Pi 对话...";
+      }
+    }
+    let currentModelId = null;
+    let currentProvider = null;
+    let pendingModelKey = null;
+    let currentThinkingLevel = null;
+    let modelReasoning = false;
+    let attachedImages = [];
+
+    const THINKING_LEVELS = [
+      { id: "minimal", label: "极简 · 最快" },
+      { id: "low", label: "低" },
+      { id: "medium", label: "中" },
+      { id: "high", label: "高" },
+      { id: "xhigh", label: "超高" },
+      { id: "max", label: "最高 · 最深" },
+    ];
+
+    const messagesContainer = document.getElementById("messages-container");
+    const chatInput = document.getElementById("chat-input");
+    const sendBtn = document.getElementById("send-btn");
+    const sendIcon = document.getElementById("send-icon");
+    const connectionDot = document.getElementById("connection-dot");
+    const connectionText = document.getElementById("connection-text");
+    const modelDisplay = document.getElementById("model-text");
+    const scrollDownBtn = document.getElementById("scroll-down-btn");
+    const modelSheet = document.getElementById("model-sheet");
+    const modelSheetOverlay = document.getElementById("model-sheet-overlay");
+    const modelList = document.getElementById("model-list");
+    const thinkingDisplay = document.getElementById("thinking-display");
+    const thinkingText = document.getElementById("thinking-text");
+    const thinkingSheet = document.getElementById("thinking-sheet");
+    const thinkingSheetOverlay = document.getElementById("thinking-sheet-overlay");
+    const thinkingList = document.getElementById("thinking-list");
+    const treeSheet = document.getElementById("tree-sheet");
+    const treeSheetOverlay = document.getElementById("tree-sheet-overlay");
+    const treeList = document.getElementById("tree-list");
+    const ctxFill = document.getElementById("ctx-fill");
+    const ctxText = document.getElementById("ctx-text");
+    const costText = document.getElementById("cost-text");
+    const publicUrlBanner = document.getElementById("public-url-banner");
+    const publicUrlLink = document.getElementById("public-url-link");
+    const imageInput = document.getElementById("image-input");
+    const imagePreviewStrip = document.getElementById("image-preview-strip");
+
+    // 获取 URL 参数中的 token
+    const urlParams = new URLSearchParams(window.location.search);
+    const authToken = urlParams.get("token") || "";
+
+    // 建立 WebSocket 连接
+    function connect() {
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const wsUrl = `${protocol}//${window.location.host}/?token=${authToken}`;
+
+      connectionDot.className = "dot offline";
+      connectionText.innerText = "连接中...";
+
+      ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        connectionDot.className = isIdle ? "dot" : "dot thinking";
+        connectionText.innerText = isIdle ? "就绪" : "思考中";
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          handleServerMessage(data);
+        } catch (e) {
+          console.error("Failed to parse incoming WS message", e);
+        }
+      };
+
+      ws.onclose = () => {
+        connectionDot.className = "dot offline";
+        connectionText.innerText = "已断开";
+        // 3秒后自动重连
+        setTimeout(connect, 3000);
+      };
+
+      ws.onerror = (err) => {
+        console.error("WS error:", err);
+      };
+    }
+
+    // 渲染 Markdown
+    function renderMarkdown(text) {
+      if (window.marked) {
+        try {
+          return marked.parse(text);
+        } catch (e) {
+          // fallback
+        }
+      }
+      return text.replace(/\n/g, "<br>");
+    }
+
+    // 处理服务端推送
+    function handleServerMessage(data) {
+      switch (data.type) {
+        case "init":
+          if (data.model) modelDisplay.innerText = data.model;
+          updateCurrentModelFromRef(data.model);
+          if (Array.isArray(data.models)) availableModels = data.models;
+          if (typeof data.modelReasoning === "boolean") modelReasoning = data.modelReasoning;
+          currentThinkingLevel = data.thinkingLevel || null;
+          if (data.contextUsage) updateCtxBar(data.contextUsage);
+          if (data.sessionName) setSessionName(data.sessionName);
+          applyCapabilities(data.capabilities);
+          renderThinkingTag();
+          setAgentIdleState(data.isIdle);
+          renderHistory(data.history || []);
+          if (data.notice && !hostNoticeShown) {
+            hostNoticeShown = true;
+            appendMessage({ id: "host-notice", role: "system", text: data.notice });
+          }
+          break;
+
+        case "model_update":
+          // 服务端确认模型已切换（含终端侧切换同步）
+          updateCurrentModelFromRef(`${data.provider}/${data.modelId}`);
+          modelDisplay.innerText = `${data.provider}/${data.modelId}`;
+          if (typeof data.reasoning === "boolean") modelReasoning = data.reasoning;
+          renderThinkingTag();
+          pendingModelKey = null;
+          renderModelList();
+          closeModelSheet();
+          break;
+
+        case "model_switch_result":
+          pendingModelKey = null;
+          if (!data.ok) {
+            renderModelList();
+            alert(data.error || "模型切换失败");
+          } else {
+            // 兼容 model_update 未到达的极端情况（幂等）
+            updateCurrentModelFromRef(`${data.provider}/${data.modelId}`);
+            modelDisplay.innerText = `${data.provider}/${data.modelId}`;
+            renderModelList();
+            closeModelSheet();
+          }
+          break;
+
+        case "thinking_level_update":
+          currentThinkingLevel = data.level;
+          renderThinkingTag();
+          renderThinkingList();
+          break;
+
+        case "thinking_level_switch_result":
+          if (!data.ok) alert(data.error || "思考等级切换失败");
+          break;
+
+        case "context_usage":
+          updateCtxBar(data);
+          break;
+
+        case "session_cost":
+          updateCostBar(data.cost);
+          break;
+
+        case "public_url":
+          updatePublicBanner(data.url);
+          break;
+
+        case "session_name":
+          setSessionName(data.name);
+          break;
+
+        case "compact_result":
+          if (!data.ok) alert(data.error || "压缩失败");
+          break;
+
+        case "tree":
+          handleTreePage(data);
+          break;
+
+        case "navigate_tree_result":
+          if (!data.ok) alert(data.error || "切换失败");
+          break;
+
+        case "new_session_result":
+          if (!data.ok) alert(data.error || "新建会话失败");
+          break;
+
+        case "status":
+          if (data.status === "waiting_terminal") {
+            connectionDot.className = "dot waiting";
+            connectionText.innerText = "等待终端确认";
+          } else {
+            const becameIdle = data.status === "idle";
+            setAgentIdleState(becameIdle);
+            if (becameIdle) notifyAgentDone();
+          }
+          break;
+
+        case "message_append":
+          appendMessage(data.message);
+          break;
+
+        case "message_update":
+          updateAssistantMessage(data.id, data.text);
+          break;
+
+        case "message_end":
+          finalizeAssistantMessage(data.id, data.text);
+          break;
+
+        case "tool_call":
+          renderToolCall(data);
+          break;
+
+        case "tool_result":
+          renderToolResult(data);
+          break;
+
+        case "pong":
+          break;
+      }
+    }
+
+    function setAgentIdleState(idle) {
+      isIdle = idle;
+      if (isIdle) {
+        connectionDot.className = "dot";
+        connectionText.innerText = "就绪";
+        removeTypingCursor();
+      } else {
+        connectionDot.className = "dot thinking";
+        connectionText.innerText = "思考中";
+      }
+      updateSendButtonState();
+    }
+
+    // 智能发送按钮：agent 思考中且无输入内容 → ⏹ 中止；有内容 → ↑ 发送（自动排队）
+    function updateSendButtonState() {
+      const hasContent = chatInput.value.trim().length > 0 || attachedImages.length > 0;
+      if (!isIdle && !hasContent) {
+        sendBtn.className = "action-circle-btn abort";
+        sendIcon.innerText = "⏹";
+      } else {
+        sendBtn.className = "action-circle-btn";
+        sendIcon.innerText = "↑";
+      }
+    }
+
+    function renderHistory(history) {
+      messagesContainer.innerHTML = "";
+      for (const msg of history) {
+        appendMessage(msg);
+      }
+      scrollToBottom();
+    }
+
+    function appendMessage(msg) {
+      const wrapper = document.createElement("div");
+      wrapper.className = `message-wrapper ${msg.role}`;
+      wrapper.id = `msg-${msg.id}`;
+
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+
+      if (msg.role === "user") {
+        let text = msg.text || "";
+        if (msg.images && msg.images.length > 0) {
+          // 服务端为终端可见性附加的图片占位注记，手机端已有缩略图，去重显示
+          text = text.replace(/\n*📎 \[pi-anywhere\] 已从手机附加[^\n]*/, "").trim();
+        }
+        bubble.innerText = text;
+        if (msg.images && msg.images.length > 0) {
+          const grid = document.createElement("div");
+          grid.className = "bubble-images";
+          for (const img of msg.images) {
+            const im = document.createElement("img");
+            im.src = `data:${img.mimeType};base64,${img.data}`;
+            im.onclick = () => window.open(im.src, "_blank");
+            grid.appendChild(im);
+          }
+          bubble.appendChild(grid);
+        }
+      } else if (msg.role === "assistant") {
+        activeAssistantMsgId = msg.id;
+        activeAssistantText = msg.text || "";
+        bubble.innerHTML = renderMarkdown(activeAssistantText) + '<span class="typing-cursor"></span>';
+
+        // 如果历史消息带 toolCalls
+        if (msg.toolCalls && msg.toolCalls.length > 0) {
+          for (const tc of msg.toolCalls) {
+            bubble.appendChild(createToolElement(tc));
+          }
+        }
+      } else if (msg.role === "system") {
+        bubble.innerText = msg.text;
+      }
+
+      wrapper.appendChild(bubble);
+      messagesContainer.appendChild(wrapper);
+
+      if (autoScroll) scrollToBottom();
+    }
+
+    function updateAssistantMessage(id, text) {
+      activeAssistantText = text;
+      let wrapper = id ? document.getElementById(`msg-${id}`) : null;
+      if (!wrapper && activeAssistantMsgId) {
+        wrapper = document.getElementById(`msg-${activeAssistantMsgId}`);
+      }
+
+      if (wrapper) {
+        const bubble = wrapper.querySelector(".bubble");
+        if (bubble) {
+          bubble.innerHTML = renderMarkdown(text) + '<span class="typing-cursor"></span>';
+        }
+      }
+      if (autoScroll) scrollToBottom();
+    }
+
+    function finalizeAssistantMessage(id, text) {
+      removeTypingCursor();
+      let wrapper = id ? document.getElementById(`msg-${id}`) : null;
+      if (!wrapper && activeAssistantMsgId) {
+        wrapper = document.getElementById(`msg-${activeAssistantMsgId}`);
+      }
+      if (wrapper) {
+        const bubble = wrapper.querySelector(".bubble");
+        if (bubble) {
+          bubble.innerHTML = renderMarkdown(text || activeAssistantText);
+        }
+      }
+      const snippet = (text || activeAssistantText || "").replace(/\s+/g, " ").trim();
+      if (snippet) lastAssistantSnippet = snippet.slice(0, 60);
+      activeAssistantMsgId = null;
+      activeAssistantText = "";
+      if (autoScroll) scrollToBottom();
+    }
+
+    function removeTypingCursor() {
+      const cursor = document.querySelector(".typing-cursor");
+      if (cursor) cursor.remove();
+    }
+
+    function createToolElement(tc) {
+      const toolBox = document.createElement("div");
+      toolBox.className = "tool-box";
+      toolBox.id = `tool-${tc.id}`;
+
+      let inputPreview = "";
+      try {
+        if (tc.name === "bash") {
+          inputPreview = tc.args?.command ? `: ${tc.args.command}` : "";
+        } else if (tc.name === "read" || tc.name === "write" || tc.name === "edit") {
+          inputPreview = tc.args?.path ? `: ${tc.args.path}` : "";
+        }
+      } catch {}
+
+      toolBox.innerHTML = `
+        <div class="tool-header" onclick="this.parentElement.classList.toggle('open')">
+          <div class="tool-title">
+            <span>🛠️</span>
+            <span class="tool-tag">${tc.name}</span>
+            <span style="color:var(--text-muted); font-size:0.75rem">${inputPreview}</span>
+          </div>
+          <span style="font-size:0.75rem; color:var(--text-muted)">▼</span>
+        </div>
+        <div class="tool-body">${tc.result ? escapeHtml(typeof tc.result === 'string' ? tc.result : JSON.stringify(tc.result, null, 2)) : '执行中...'}</div>
+      `;
+      return toolBox;
+    }
+
+    function renderToolCall(data) {
+      const tc = {
+        id: data.toolCallId,
+        name: data.toolName,
+        args: data.input,
+        status: "running"
+      };
+      const toolEl = createToolElement(tc);
+      messagesContainer.appendChild(toolEl);
+      if (autoScroll) scrollToBottom();
+    }
+
+    function renderToolResult(data) {
+      const toolBox = document.getElementById(`tool-${data.toolCallId}`);
+      if (toolBox) {
+        const body = toolBox.querySelector(".tool-body");
+        if (body) {
+          const res = data.result;
+          body.innerText = typeof res === "string" ? res : JSON.stringify(res, null, 2);
+          if (data.isError) {
+            body.style.color = "#f87171";
+          }
+        }
+      }
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    // 滚动逻辑
+    function scrollToBottom(force = false) {
+      if (force || autoScroll) {
+        messagesContainer.scrollTop = messagesContainer.scrollHeight;
+      }
+    }
+
+    messagesContainer.addEventListener("scroll", () => {
+      const atBottom = messagesContainer.scrollHeight - messagesContainer.scrollTop - messagesContainer.clientHeight < 40;
+      autoScroll = atBottom;
+      scrollDownBtn.style.display = atBottom ? "none" : "flex";
+    });
+
+    function updateCurrentModelFromRef(modelRef) {
+      if (!modelRef) return;
+      const idx = modelRef.indexOf("/");
+      if (idx > 0) {
+        currentProvider = modelRef.slice(0, idx);
+        currentModelId = modelRef.slice(idx + 1);
+      } else {
+        currentProvider = null;
+        currentModelId = modelRef;
+      }
+    }
+
+    // 模型选择抽屉
+    function openModelSheet() {
+      renderModelList();
+      modelSheet.classList.add("show");
+      modelSheetOverlay.classList.add("show");
+    }
+
+    function closeModelSheet() {
+      modelSheet.classList.remove("show");
+      modelSheetOverlay.classList.remove("show");
+    }
+
+    function renderModelList() {
+      modelList.innerHTML = "";
+      if (!availableModels.length) {
+        modelList.innerHTML = '<div class="model-empty">暂无可用模型</div>';
+        return;
+      }
+
+      // 按_provider 分组，当前模型所在组置顶
+      const groups = {};
+      for (const m of availableModels) {
+        (groups[m.provider] = groups[m.provider] || []).push(m);
+      }
+      const providerNames = Object.keys(groups).sort((a, b) => {
+        const aCur = a === currentProvider ? -1 : 0;
+        const bCur = b === currentProvider ? -1 : 0;
+        return aCur - bCur || a.localeCompare(b);
+      });
+
+      for (const provider of providerNames) {
+        const label = document.createElement("div");
+        label.className = "provider-group-label";
+        label.innerText = provider;
+        modelList.appendChild(label);
+
+        for (const m of groups[provider]) {
+          const item = document.createElement("div");
+          const key = `${m.provider}/${m.id}`;
+          const selected = m.id === currentModelId && m.provider === currentProvider;
+          item.className = "model-item" + (selected ? " selected" : "") + (pendingModelKey === key ? " pending" : "");
+          item.innerHTML = `
+            <div class="model-item-info">
+              <div class="model-item-name">${escapeHtml(m.name || m.id)}</div>
+              <div class="model-item-id">${escapeHtml(m.id)}</div>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px">
+              ${m.reasoning ? '<span class="model-item-tag">思考</span>' : ""}
+              ${selected ? '<span class="model-item-check">✓</span>' : ""}
+            </div>
+          `;
+          item.onclick = () => selectModel(m);
+          modelList.appendChild(item);
+        }
+      }
+    }
+
+    function selectModel(m) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        alert("尚未连接到 Pi 终端");
+        return;
+      }
+      if (!isIdle) {
+        alert("Pi 正在思考中，请等待当前任务完成后再切换模型");
+        return;
+      }
+      if (m.id === currentModelId && m.provider === currentProvider) {
+        closeModelSheet();
+        return;
+      }
+      pendingModelKey = `${m.provider}/${m.id}`;
+      renderModelList();
+      ws.send(JSON.stringify({
+        type: "switch_model",
+        provider: m.provider,
+        modelId: m.id,
+      }));
+    }
+
+    // 发送与停止控制：思考中输入内容并发送 = 排队 followUp；空输入时按钮 = ⏹ 中止
+    function handleSendAction() {
+      const text = chatInput.value.trim();
+      const hasContent = text || attachedImages.length > 0;
+
+      if (!isIdle && !hasContent) {
+        // 中止
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "abort" }));
+        }
+        return;
+      }
+      if (!hasContent) return;
+
+      if (!isIdle) {
+        appendMessage({ id: `queued-${Date.now()}`, role: "system", text: `📨 消息已排队，当前任务结束后送达` });
+      }
+      sendPrompt(text, attachedImages);
+      attachedImages = [];
+      renderPreviewStrip();
+      chatInput.value = "";
+      chatInput.style.height = "auto";
+      updateSendButtonState();
+    }
+
+    function sendPrompt(text, images = []) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        alert("尚未连接到 Pi 终端");
+        return;
+      }
+      ensureNotificationPermission();
+      const payload = { type: "send_message", text: text };
+      if (images && images.length > 0) payload.images = images;
+      ws.send(JSON.stringify(payload));
+    }
+
+    function insertPrompt(text) {
+      chatInput.value = text;
+      chatInput.focus();
+    }
+
+    // 自动高度自适应
+    chatInput.addEventListener("input", () => {
+      chatInput.style.height = "auto";
+      chatInput.style.height = Math.min(chatInput.scrollHeight, 120) + "px";
+      updateSendButtonState();
+    });
+
+    chatInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        handleSendAction();
+      }
+    });
+
+    // ===== 思考等级 =====
+    function renderThinkingTag() {
+      thinkingDisplay.style.display = modelReasoning && capabilityOn("thinkingLevel") ? "inline-flex" : "none";
+      thinkingText.innerText = `🧠 ${currentThinkingLevel || "-"}`;
+    }
+
+    function openThinkingSheet() {
+      renderThinkingList();
+      thinkingSheet.classList.add("show");
+      thinkingSheetOverlay.classList.add("show");
+    }
+
+    function closeThinkingSheet() {
+      thinkingSheet.classList.remove("show");
+      thinkingSheetOverlay.classList.remove("show");
+    }
+
+    function renderThinkingList() {
+      thinkingList.innerHTML = "";
+      for (const lv of THINKING_LEVELS) {
+        const item = document.createElement("div");
+        const selected = lv.id === currentThinkingLevel;
+        item.className = "model-item" + (selected ? " selected" : "");
+        item.innerHTML = `
+          <div class="model-item-info">
+            <div class="model-item-name">${lv.label}</div>
+            <div class="model-item-id">${lv.id}</div>
+          </div>
+          ${selected ? '<span class="model-item-check">✓</span>' : ""}
+        `;
+        item.onclick = () => selectThinkingLevel(lv.id);
+        thinkingList.appendChild(item);
+      }
+    }
+
+    function selectThinkingLevel(level) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        alert("尚未连接到 Pi 终端");
+        return;
+      }
+      if (!isIdle) {
+        alert("Pi 正在思考中，请等待当前任务完成后再切换");
+        return;
+      }
+      if (level === currentThinkingLevel) {
+        closeThinkingSheet();
+        return;
+      }
+      ws.send(JSON.stringify({ type: "switch_thinking_level", level: level }));
+      closeThinkingSheet();
+    }
+
+    // ===== 上下文用量条与压缩 =====
+    function updateCtxBar(usage) {
+      if (!usage || usage.percent == null || usage.tokens == null) {
+        ctxFill.style.width = "0%";
+        ctxText.innerText = "上下文用量未知";
+        return;
+      }
+      const pct = Math.min(100, Math.max(0, Math.round(usage.percent)));
+      ctxFill.style.width = pct + "%";
+      ctxFill.className = "ctx-fill" + (pct >= 80 ? " danger" : pct >= 60 ? " warn" : "");
+      const fmt = (t) => (t >= 1000 ? `${Math.round(t / 1000)}k` : `${t}`);
+      ctxText.innerText = `上下文 ${fmt(usage.tokens)}/${fmt(usage.contextWindow)} · ${pct}%`;
+    }
+
+    function requestCompact() {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        alert("尚未连接到 Pi 终端");
+        return;
+      }
+      if (!isIdle) {
+        alert("Pi 正在思考中，请等待当前任务完成后再压缩");
+        return;
+      }
+      if (!confirm("压缩当前会话？历史将被浓缩为摘要。")) return;
+      ws.send(JSON.stringify({ type: "compact" }));
+    }
+
+    // ===== 会话名 =====
+    function setSessionName(name) {
+      document.title = name ? `${name} · Pi Anywhere` : "Pi Anywhere";
+    }
+
+    // ===== 图片上传 =====
+    function pickImages() {
+      imageInput.click();
+    }
+
+    function blobToBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result).split(",")[1] || "");
+        r.onerror = reject;
+        r.readAsDataURL(blob);
+      });
+    }
+
+    function fileToBase64(file) {
+      return new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result).split(",")[1] || "");
+        r.onerror = reject;
+        r.readAsDataURL(file);
+      });
+    }
+
+    // 大图自动缩放（最长边 1568px，JPEG 0.85），避免隧道流量过大
+    async function processImageFile(file) {
+      if (!file.type || !file.type.startsWith("image/")) {
+        alert("仅支持图片文件");
+        return null;
+      }
+      try {
+        const bitmap = await createImageBitmap(file);
+        const MAX = 1568;
+        const scale = Math.min(1, MAX / Math.max(bitmap.width, bitmap.height));
+        if (scale < 1 || file.size > 1200000) {
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+          canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+          canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.85));
+          if (blob) return { data: await blobToBase64(blob), mimeType: "image/jpeg" };
+        }
+        return { data: await fileToBase64(file), mimeType: file.type };
+      } catch (e) {
+        // createImageBitmap 不可用等极端情况：直接传原图
+        try {
+          return { data: await fileToBase64(file), mimeType: file.type };
+        } catch {
+          return null;
+        }
+      }
+    }
+
+    imageInput.addEventListener("change", async () => {
+      const files = Array.from(imageInput.files || []);
+      imageInput.value = "";
+      for (const f of files) {
+        if (attachedImages.length >= 4) {
+          alert("一次最多发送 4 张图片");
+          break;
+        }
+        const img = await processImageFile(f);
+        if (img) attachedImages.push(img);
+      }
+      renderPreviewStrip();
+    });
+
+    function renderPreviewStrip() {
+      imagePreviewStrip.innerHTML = "";
+      if (attachedImages.length === 0) {
+        imagePreviewStrip.style.display = "none";
+        return;
+      }
+      imagePreviewStrip.style.display = "flex";
+      attachedImages.forEach((img, i) => {
+        const d = document.createElement("div");
+        d.className = "img-preview-item";
+        const im = document.createElement("img");
+        im.src = `data:${img.mimeType};base64,${img.data}`;
+        const btn = document.createElement("button");
+        btn.innerText = "✕";
+        btn.onclick = () => removeAttachedImage(i);
+        d.appendChild(im);
+        d.appendChild(btn);
+        imagePreviewStrip.appendChild(d);
+      });
+    }
+
+    function removeAttachedImage(i) {
+      attachedImages.splice(i, 1);
+      renderPreviewStrip();
+    }
+
+    let lastAssistantSnippet = "";
+
+    // ===== 任务完成通知（锁屏/切后台场景）=====
+    function ensureNotificationPermission() {
+      try {
+        if ("Notification" in window && Notification.permission === "default") {
+          Notification.requestPermission().catch(() => {});
+        }
+      } catch {}
+    }
+
+    let titleFlashTimer = null;
+    let baseTitle = "Pi Anywhere";
+
+    function notifyAgentDone() {
+      // 仅在页面不可见时提醒（看屏时不打扰）
+      if (!document.hidden) return;
+      try {
+        if ("Notification" in window && Notification.permission === "granted") {
+          new Notification("✅ Pi 任务完成", {
+            body: lastAssistantSnippet || "点击查看结果",
+            tag: "pi-anywhere-done",
+          });
+        }
+      } catch {}
+      try { navigator.vibrate && navigator.vibrate(200); } catch {}
+      // 标题闪烁兑底（不支持 Notification 的浏览器，如未安装到主屏的 iOS Safari）
+      if (!titleFlashTimer) {
+        let on = false;
+        titleFlashTimer = setInterval(() => {
+          document.title = (on = !on) ? "🔔 Pi 任务完成！" : baseTitle;
+        }, 1000);
+      }
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && titleFlashTimer) {
+        clearInterval(titleFlashTimer);
+        titleFlashTimer = null;
+        document.title = baseTitle;
+      }
+    });
+
+    // ===== 成本显示 / 公网地址横幅 =====
+    function updateCostBar(cost) {
+      if (typeof cost !== "number" || !(cost > 0)) return;
+      costText.style.display = "inline";
+      costText.innerText = cost >= 1 ? `$${cost.toFixed(2)}` : `$${cost.toFixed(4)}`;
+    }
+
+    function updatePublicBanner(url) {
+      if (!url) return;
+      try {
+        if (new URL(url).host === window.location.host) return; // 已在公网地址上
+      } catch { return; }
+      publicUrlLink.href = url;
+      publicUrlBanner.style.display = "flex";
+    }
+
+    function dismissPublicBanner() {
+      publicUrlBanner.style.display = "none";
+    }
+
+    // ===== 会话树 / 新会话 =====
+    let treeNodesLoaded = [];
+    let treeHasMore = false;
+    let treeCurrentOffset = null; // null = 尚未加载
+    let treePrevOffset = 0;
+
+    function openTreeSheet() {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        alert("尚未连接到 Pi 终端");
+        return;
+      }
+      treeNodesLoaded = [];
+      treeHasMore = false;
+      treeCurrentOffset = null;
+      treeList.innerHTML = '<div class="model-empty">加载中...</div>';
+      treeSheet.classList.add("show");
+      treeSheetOverlay.classList.add("show");
+      ws.send(JSON.stringify({ type: "get_tree" })); // 不带 offset = 最新一页
+    }
+
+    function closeTreeSheet() {
+      treeSheet.classList.remove("show");
+      treeSheetOverlay.classList.remove("show");
+    }
+
+    function handleTreePage(data) {
+      const nodes = data.nodes || [];
+      if (treeCurrentOffset !== null && data.offset < treeCurrentOffset) {
+        treeNodesLoaded = nodes.concat(treeNodesLoaded); // 更早的分页前差入
+      } else {
+        treeNodesLoaded = nodes; // 重新打开 / 刷新
+      }
+      treeCurrentOffset = data.offset;
+      treeHasMore = !!data.hasMore;
+      treePrevOffset = data.prevOffset ?? 0;
+      renderTreeList(treeNodesLoaded);
+    }
+
+    function loadMoreTree() {
+      if (!ws || ws.readyState !== WebSocket.OPEN || !treeHasMore) return;
+      ws.send(JSON.stringify({ type: "get_tree", offset: treePrevOffset }));
+    }
+
+    function renderTreeList(nodes) {
+      treeList.innerHTML = "";
+      if (treeHasMore) {
+        const more = document.createElement("div");
+        more.className = "model-item";
+        more.innerHTML = '<div class="model-item-info"><div class="model-item-name" style="color:var(--accent-blue)">⬆ 加载更早的记录</div></div>';
+        more.onclick = loadMoreTree;
+        treeList.appendChild(more);
+      }
+      if (!nodes.length && !treeHasMore) {
+        treeList.innerHTML = '<div class="model-empty">暂无会话记录</div>';
+        return;
+      }
+      const icons = { user: "👤", assistant: "🤖", compaction: "📦", branch_summary: "🌿" };
+      for (const n of nodes) {
+        const item = document.createElement("div");
+        item.className = "model-item tree-item" + (n.current ? " selected" : "");
+        item.style.paddingLeft = `${12 + (n.depth || 0) * 14}px`;
+        const icon = icons[n.kind] || "·";
+        const branchMark = n.branch ? ' <span style="color:var(--accent-amber)">⑂</span>' : "";
+        item.innerHTML = `
+          <div class="model-item-info">
+            <div class="model-item-name" style="font-weight:${n.current ? "600" : "400"}">${icon}${branchMark} ${escapeHtml(n.preview || n.id)}</div>
+          </div>
+          ${n.current ? '<span class="model-item-check">✓</span>' : ""}
+        `;
+        if (!n.current) {
+          item.onclick = () => navigateTree(n.id);
+        }
+        treeList.appendChild(item);
+      }
+    }
+
+    function navigateTree(entryId) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      if (!isIdle) {
+        alert("Pi 正在思考中，请等待当前任务完成后再切换");
+        return;
+      }
+      ws.send(JSON.stringify({ type: "navigate_tree", entryId: entryId }));
+      closeTreeSheet();
+      appendMessage({ id: `switching-${Date.now()}`, role: "system", text: "🔀 正在切换分支，服务将短暂重连..." });
+    }
+
+    function requestNewSession() {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        alert("尚未连接到 Pi 终端");
+        return;
+      }
+      if (!isIdle) {
+        alert("Pi 正在思考中，请等待当前任务完成");
+        return;
+      }
+      if (!confirm("新建会话？当前会话将保留，可随时用 🔀 分支切回。")) return;
+      ws.send(JSON.stringify({ type: "new_session" }));
+      appendMessage({ id: `switching-${Date.now()}`, role: "system", text: "✨ 正在新建会话，服务将短暂重连..." });
+    }
+
+    // 定期心跳
+    setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "ping" }));
+      }
+    }, 20000);
+
+    // 启动
+    connect();
+  </script>
+</body>
+</html>

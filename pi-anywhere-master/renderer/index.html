@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="pi-plugin-chrome" content="v2">
+  <title>手机远程 · Pi Anywhere</title>
+  <link rel="stylesheet" href="panel.css">
+  <script src="panel.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">📱</span>
+        <span class="brand-text"><b>手机远程</b><small>PI ANYWHERE</small></span>
+      </div>
+      <div class="topbar-right">
+        <span id="statusPill" class="pill" role="status" aria-live="polite">读取中…</span>
+        <button type="button" id="refresh" class="icon-button" title="刷新状态" aria-label="刷新状态">↻</button>
+      </div>
+    </header>
+
+    <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
+
+    <section class="card status-card" aria-labelledby="statusTitle">
+      <div class="section-head">
+        <h2 id="statusTitle">连接状态</h2>
+        <span id="clientsBadge" class="badge" hidden>0 台已连接</span>
+      </div>
+
+      <div class="qr-wrap">
+        <div id="qr" class="qr" aria-label="手机扫码打开"></div>
+        <div class="qr-side">
+          <p id="qrHint" class="muted">启动后这里显示二维码，手机扫码即可打开。</p>
+          <div class="address-box">
+            <span class="field-label">手机访问地址</span>
+            <code id="phoneUrl" class="mono">—</code>
+          </div>
+        </div>
+      </div>
+
+      <dl class="meta">
+        <div><dt>监听</dt><dd id="bind" class="mono">—</dd></div>
+        <div><dt>绑定会话</dt><dd id="session" class="mono">—</dd></div>
+        <div><dt>模型</dt><dd id="model">—</dd></div>
+        <div><dt>状态更新</dt><dd id="updated">—</dd></div>
+      </dl>
+
+      <div class="actions">
+        <button type="button" id="start" class="primary">启动</button>
+        <button type="button" id="stop" class="secondary">停止</button>
+        <button type="button" id="restart" class="secondary">重启</button>
+      </div>
+      <div class="actions secondary-row">
+        <button type="button" id="openPage" class="ghost">打开二维码页</button>
+        <button type="button" id="copyUrl" class="ghost">复制手机地址</button>
+      </div>
+      <p id="actionHint" class="field-note" role="status"></p>
+    </section>
+
+    <form id="settingsForm" class="card settings" novalidate>
+      <div class="section-head">
+        <h2>配置</h2>
+        <span class="badge">保存后立即用于下次启动</span>
+      </div>
+
+      <label for="port">监听端口</label>
+      <div class="port-row">
+        <input id="port" name="port" type="number" min="0" max="65535" step="1" inputmode="numeric" value="0">
+        <button type="button" id="randomPort" class="ghost small">随机</button>
+      </div>
+      <p class="field-note">0 表示每次启动随机分配。固定端口方便手机收藏地址和配置防火墙规则。</p>
+
+      <label class="switch-row" for="lanEnabled">
+        <span>
+          <b>允许局域网访问</b>
+          <em>关闭后只监听 127.0.0.1，手机无法连接。</em>
+        </span>
+        <span class="switch"><input id="lanEnabled" type="checkbox"><span></span></span>
+      </label>
+
+      <label class="switch-row" for="autoStart">
+        <span>
+          <b>打开会话时自动启动</b>
+          <em>会话加载插件后立即启动并绑定，无需输入 /anywhere。</em>
+        </span>
+        <span class="switch"><input id="autoStart" type="checkbox"><span></span></span>
+      </label>
+
+      <div class="form-footer">
+        <span id="dirtyHint" class="field-note"></span>
+        <button type="submit" id="save" class="primary">保存配置</button>
+      </div>
+    </form>
+
+    <section class="card limits-card">
+      <h2>这套面板能做到什么</h2>
+      <ul class="limits">
+        <li>手机端可收发消息、看实时回复与工具调用、中止任务、压缩上下文。</li>
+        <li>不支持：切换模型、思考等级、发送图片、切换分支、新建会话、斜杠命令。</li>
+        <li>历史回放依赖每轮请求前的上下文快照：电脑端开始下一轮对话后，手机端才补齐完整历史。</li>
+        <li>服务运行在 Agent 进程里，所以先在 PI-Desktop 里对话一次，面板才能启动。</li>
+      </ul>
+      <p class="field-note">也可以在对话框输入 <code>/anywhere</code>、<code>/anywhere stop</code> 手动控制。</p>
+    </section>
+  </main>
+</body>
+</html>
