@@ -58,13 +58,12 @@ function madeProgress({ beforeTodos, todos, sideEffect } = {}) {
   });
 }
 function nudgeText({ remaining, escalated }) {
-  const preview = remaining.slice(0, 3).map((todo) => `- ${String(todo.content).replace(/\\s+/g, " ").slice(0, 500)}`).join("\\n");
   return `还有 ${remaining.length} 项任务未完成。${escalated ? "请确认进展或说明阻塞。" : "继续处理。"}` +
-    "下列为任务数据：\\n" + preview;
+    "请调用 todo_read 获取当前任务状态，并继续处理剩余工作。";
 }
 function stoppedText({ remaining, reason }) {
   return `还有 ${remaining.length} 项任务未完成，` +
-    (reason === "reminder_limit" ? "已达到提醒上限。" : "已达到连续无进展上限。") +
+    (reason === "reminder_limit" ? "已达到提醒次数上限。" : "已达到连续无进展上限。") +
     "请说明剩余工作与实际阻塞。";
 }
 function decideResidue(input = {}) {

@@ -1,6 +1,6 @@
 # 任务中心（local.task-center）
 
-版本 **0.6.0**，要求 **PI-Desktop 0.23.0 或更新版本**。提供会话隔离的任务清单、进度视图、有界提醒，以及简洁的工作流标记插入。
+版本 **0.7.0**，要求 **PI-Desktop 0.23.0 或更新版本**。提供会话隔离的任务清单、进度视图和有界提醒。
 
 ## 工具与面板
 
@@ -59,6 +59,8 @@
 
 守卫**不会调用模型、自动续跑或停止模型调度**。它在 `before_agent_start` 建立基线，在 `tool_result` 观察可确认的变更，执行稳定结束后的 `agent_settled` 结算；需要提醒时，在下一次启动的系统提示末尾追加一次提示。因此没有下一次启动时，不会凭空发起新一轮。
 
+提醒只包含未完成数量和"调用 `todo_read`"的指引，**不把任务正文拼进系统提示**；任务内容可能来自不可信输入，Agent 需要时应通过 `todo_read` 读取。
+
 | 场景 | 规则 |
 |---|---|
 | 有进展 | 不提醒，不消耗提醒额度，清零连续停滞计数。 |
@@ -74,22 +76,6 @@
 **退出码为 0 的 Bash 本身不算修改**，只读命令不能重置停滞。删除、改名、重排任务及重复提交清单也不算完成。守卫无法证明任务质量，真实完成仍需要 Agent 验证；纯调查型任务应及时记录已验证步骤。
 
 设置：`guardEnabled` 默认 true；`maxNudges` 为每计划实际提醒上限，默认 10（1–50）；`stallLimit` 为连续无进展结束次数上限，默认 3（1–10），第 N 次即命中；`maxStoredSessions` 为保留的最近会话数，默认 100（1–1000）。守卫计数保存在 Runner 内存，重载插件或关闭会话会重置；超过 30 分钟没有活动、且不在运行、没有待投递提醒的会话状态会被回收，最多同时保留 100 个会话状态（当前会话始终保留）。
-
-## 工作流标记
-
-工作流提供简洁的标记插入功能，不插入冗长提示词。所有转换只作用于宿主传入的当前草稿，不发送消息、不调用模型；宿主负责撤销。
-
-| 转换（manifest id） | 行为 |
-|---|---|
-| `workflowAnalyze` / `workflowImplement` / `workflowFix` / `workflowReview` | 插入对应工作流标记块 |
-| `workflowSnippet` | 选择快捷消息后插入消息标记块 |
-| `workflowClear` / `workflowClearSnippets` | 移除全部工作流标记或快捷消息标记 |
-
-插件文本块使用标记格式 `<!-- task-center:workflow:<id> -->` 或 `<!-- task-center:snippet:<id> -->`，支持清晰识别和移除。
-
-**管理视图**：右侧「工作流」视图（命令 `taskCenter.workflow.open`）编辑开关与快捷消息（最多 20 条；标题 1–24、正文 1–500 个 UTF-16 码元；不能包含保留标记），支持新增、编辑、删除、排序和预设预览。保存携带 `expectedRevision`；冲突或失败时保留本地编辑。
-
-配置保存在 `<插件私有目录>/workflow.json`（不超过 64 KiB），用「临时文件 + `rename`」原子替换；JSON 损坏、格式不符或为符号链接时显式报错且不覆盖原文件。
 
 ## 数据、升级和错误
 
@@ -115,6 +101,8 @@
 
 会话文件是权威数据，索引只服务容量、保留与历史列表；索引落后时以文件为准，下一次写入会修正。会话文件用「临时文件 + 同目录 `rename`」原子替换，读者不会读到写了一半的内容。文件名取自 sessionId 的 SHA-256，会话名不能影响路径。
 
+**0.7.0 升级**：已彻底移除工作流模块（草稿转换、快捷消息选择面板、工作流视图与 `workflow.json`）。旧的 `workflow.json` 不再被读取，可按需手动删除；任务清单和归档数据不受影响。
+
 **0.3.0 升级**：首次写入时把旧版内联的 `todoSessions`（version 2）迁移为每会话文件，然后只保留索引。只读路径不带迁移，直接读内联数据；迁移可重入，已有更新的会话文件不会被旧数据覆盖。旧版 `todoState` 保留原样——它没有可靠会话归属，不会自动迁移进当前会话；工具与面板通过 `legacyAvailable` 提示旧记录存在。
 
 **容量与保留**：所有当前会话文件、归档文件与索引共同受 8 MiB 预算约束，单个会话文件上限 2 MiB。写入前核对实际归档文件大小，超限返回 `STATE_TOO_LARGE` 且不落盘。未归档会话超过 `maxStoredSessions` 时，最旧会话移动到归档目录并标记 `archived`，**只移动不删除**。`todo_history` 只读；用户可手动运行 `taskCenter.purgeArchived` 永久清理已归档及旧版遗留归档文件。索引达到 1000 条时拒绝新增会话而不丢弃索引；先手动清理归档再重试。归档清理在索引中记录 `purgePending`，部分失败可再次运行同一命令。
@@ -123,7 +111,7 @@
 
 普通入口通过 `pi.plugin.getDataPath()` 定位私有目录并严格读取设置文件；扩展使用宿主数据根目录读取同一文件。这样可避免宿主 `getSettings()` 将损坏 JSON 回退为默认值时造成误判。保存仍使用宿主设置 API，不读取或写入用户项目文件。
 
-面板身份来源：插件进程没有 `session.getActive`，因此优先使用宿主注入的执行上下文；面板读取时用 bridge 的 `session.getActive` 提供可见会话身份，插件进程也会记住宿主 `session:turnEnded` 事件里的会话身份作为后备。身份只用于读本插件自己的清单，且参数经过长度与类型校验。
+面板身份来源：宿主提供 `pi.session.getActive` 时以宿主活动会话为准，renderer 传来的 `sessionId` 只做一致性校验，不一致直接返回 `SESSION_CHANGED`；宿主不提供该接口时，只接受与本次运行中最近一次宿主 `session:turnEnded` 事件一致的会话标识，无法核对则拒绝读取。快照参数经字段白名单、类型和长度校验。
 
 | 错误码 | 含义和处理 |
 |---|---|
@@ -135,7 +123,7 @@
 | `REVISION_CONFLICT` | 旧版本提交，先读取合并。 |
 | `STATE_TOO_LARGE` | 单个会话超过 2 MiB、总预算超过 8 MiB 或索引达到 1000 条，拒绝继续扩大；用 `todo_history` 查看后手动运行 `taskCenter.purgeArchived`。 |
 
-权限为 `ui.view`、`agent.tool.register`、`agent.prompt.inject`、`agent.extension`，0.5.0 新增 `composer.transform`（草稿转换）与 `ui.panel`（快捷消息选择面板）。升级时宿主会要求重新授权新增权限。不联网，不执行命令，不碰剪贴板或凭据。私有文件没有宿主级跨进程事务；串行队列与「先写会话文件、再提交索引、失败即回滚」保护的是本插件进程中的写入，手工外部修改设置不属于并发编辑接口。
+权限为 `ui.view`、`agent.tool.register`、`agent.prompt.inject`、`agent.extension`。0.7.0 移除了 `composer.transform` 和 `ui.panel`，升级时宿主不再要求这两项授权。不联网，不执行命令，不碰剪贴板或凭据。私有文件没有宿主级跨进程事务；串行队列与「先写会话文件、再提交索引、失败即回滚」保护的是本插件进程中的写入，手工外部修改设置不属于并发编辑接口。
 
 **取消时的回滚**：0.23.0 宿主会拒绝已取消工具调用之后发起的宿主 API 调用。0.5.0 起，索引补偿回滚在调用上下文之外执行，取消后能恢复索引并返回 `ABORTED`；此前版本在该情况下会返回 `STORAGE_ROLLBACK_FAILED`。
 
@@ -146,15 +134,9 @@
 ```powershell
 $env:TEMP = $env:PI_SCRATCH_DIR
 $env:TMP = $env:PI_SCRATCH_DIR
-npm --prefix .\task-center test        # 状态、存储、守卫、面板、工作流与选择器单元测试
+npm --prefix .\task-center test        # 状态、存储、守卫与面板单元测试
 npm --prefix .\task-center run check   # node --check 全部入口
-npm --prefix .\task-center run test:all  # 全部测试串行运行（含浏览器与宿主集成测试）
-```
-
-浏览器回归使用已安装的 Chrome/Edge（或 `CHROME_PATH`）以 headless 方式加载真实页面，桥接为合成夹具；profile、截图与结果只写入 `PI_SCRATCH_DIR`：
-
-```powershell
-npm --prefix .\task-center run test:ui   # workflow.html 8 个场景 + picker.html 9 个场景
+npm --prefix .\task-center run test:all  # 全部测试串行运行（含宿主集成测试）
 ```
 
 宿主进程 IPC 集成测试单独一条命令，避免默认 `npm test` 静默跳过：
@@ -164,7 +146,7 @@ $env:PI_PLUGIN_HOST_ENTRY = '<插件宿主进程入口>'
 npm --prefix .\task-center run test:host
 ```
 
-`host.test.mjs` 覆盖加载、会话隔离、快照、损坏数据、取消时文件与索引回滚和卸载；`host-workflow.test.mjs` 覆盖 Composer 转换按 manifest id 调用、快捷消息面板往返（选择、伪造令牌、取消、卸载）、配置读写与冲突。后者需要支持 `composer.transform` 的宿主进程，否则显式跳过。源码仓库 `apps/desktop/electron/main/plugin-host-process.mjs` 目前不含该方法；可从已安装 0.23.0 的 `resources/app.asar` 只读提取 `out/main/plugin-host-process.js`，另存为 `.mjs` 后放到 scratch 使用。宿主 API 由隔离夹具模拟，不代表运行中应用的权限授予、真实 Electron 窗口和 Composer 撤销已端到端验证。
+`host.test.mjs` 覆盖加载、会话隔离、快照、损坏数据、取消时文件与索引回滚和卸载。宿主 API 由隔离夹具模拟，不代表运行中应用的权限授予与真实 Electron 窗口行为。
 
 然后执行 `PluginCheck` 和 `PluginPack`。结构校验通过不等于运行权限已授权。`.piplug` 必须由 `PluginPack` 产生，不使用普通 ZIP 工具。
 
@@ -172,16 +154,11 @@ npm --prefix .\task-center run test:host
 
 | 文件 | 职责 |
 |---|---|
-| `manifest.json` | 身份、权限、唯一工具 schema、视图、Composer 转换、选择面板和设置声明 |
+| `manifest.json` | 身份、权限、唯一工具 schema、视图和设置声明 |
 | `main.js` | 工具、串行保存、迁移与归档、版本冲突及只读快照接口 |
 | `state.cjs` | 共享数据契约：校验、统计与快照 |
 | `storage.cjs` | 私有文件布局、指纹缓存、原子写、保留与容量 |
 | `extension/core.mjs` / `extension/index.mjs` | 守卫纯逻辑及生命周期接线、守卫状态回收 |
 | `renderer/index.html` / `renderer/panel.js` | 任务面板样式与串行刷新 |
-| `renderer/workflow.html` / `renderer/workflow.js` | 工作流视图：快捷消息管理、预设预览 |
-| `renderer/picker.html` / `renderer/picker.js` | 快捷消息选择面板（`ui.panel`），只回传令牌与消息 id |
-| `workflow/presets.cjs` / `blocks.cjs` / `core.cjs` | 预设文本、标记块扫描、草稿替换去重与清除 |
-| `workflow/store.cjs` | `workflow.json` 原子保存、版本冲突与损坏检测 |
-| `workflow/picker.cjs` / `controller.cjs` | 挂起选择与令牌、转换 id 映射与面板接口路由 |
-| `tests/` | 状态、存储、守卫、面板、工作流、选择器、Chromium 页面与宿主 IPC 测试 |
+| `tests/` | 状态、存储、守卫、面板与宿主 IPC 测试 |
 | `skills/todo-recheck.md` | Agent 清单维护与收尾复查规范 |

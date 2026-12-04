@@ -26,6 +26,7 @@ async function fixture(initial = {}) {
   persist();
   let active = "A", saves = 0, paths = 0;
   const tools = new Map(), commands = new Map();
+  const eventHandlers = new Map();
   const hooks = { save: null, active: null, path: null };
   const pi = {
     plugin: {
@@ -42,12 +43,19 @@ async function fixture(initial = {}) {
     commands: { async register(command) { commands.set(command.id, command); }, async unregister(name) { commands.delete(name); } },
     session: { async getActive() { if (hooks.active) return hooks.active(); return active ? { id: active } : null; } },
     ui: { async showToast() {}, async revealView() {} },
+    events: {
+      on(name, handler) {
+        if (!eventHandlers.has(name)) eventHandlers.set(name, new Set());
+        eventHandlers.get(name).add(handler);
+      },
+      off(name, handler) { eventHandlers.get(name)?.delete(handler); },
+    },
   };
   const sandbox = { module: { exports: {} }, require, pi, Buffer };
   vm.runInNewContext(source, sandbox, { filename: entry.pathname });
   const api = sandbox.module.exports;
   const f = {
-    api, pi, hooks, tools, commands, directory, settingsPath,
+    api, pi, hooks, tools, commands, eventHandlers, directory, settingsPath,
     write: (args, context = ctx()) => api.__test.executeTodoWrite(args, context),
     read: (args = {}, context = ctx()) => api.__test.executeTodoRead(args, context),
     history: (args = {}, context = ctx()) => api.__test.executeTodoHistory(args, context),
@@ -362,12 +370,14 @@ test("summary不含全文，full不重复remaining和message", async () => {
   } finally { await f.cleanup(); }
 });
 
-test("快照只允许可见会话，忽略客户端伪造的sessionId", async () => {
+test("快照只采信宿主会话，客户端伪造的 sessionId 被拒绝", async () => {
   const f = await fixture();
   try {
-    await f.write({ todos: [task("A任务")] });
+    await f.write({ todos: [task("A任务")] }, ctx("A"));
+    await f.write({ todos: [task("B任务")] }, ctx("B"));
     f.active = "B";
-    assert.equal((await f.panel({ sessionId: "A" })).sessionId, "B");
+    assert.equal((await f.panel({ sessionId: "A" })).code, "SESSION_CHANGED");
+    assert.equal((await f.panel({ sessionId: "B" })).sessionId, "B");
     f.active = null; assert.equal((await f.panel()).code, "NO_ACTIVE_SESSION");
   } finally { await f.cleanup(); }
 });
@@ -418,22 +428,25 @@ test("特殊会话名称不能污染对象原型，也不能逃出会话目录",
   } finally { await f.cleanup(); }
 });
 
-test("工具注册直接复用manifest，卸载清理", async () => {
+test("工具注册复用 manifest，卸载同时移除事件监听", async () => {
   const f = await fixture();
   try {
     await f.api.onLoad();
     const manifest = require("./manifest.json");
-    assert.equal(manifest.version, "0.5.0");
-    assert.deepEqual(copy(manifest.permissions), ["ui.view", "agent.tool.register", "agent.prompt.inject", "agent.extension", "composer.transform", "ui.panel"]);
-    assert.deepEqual(manifest.contributes.commands.map((command) => command.id), ["taskCenter.open", "taskCenter.purgeArchived", "taskCenter.workflow.open"]);
-    assert.deepEqual([...f.commands.keys()], ["taskCenter.open", "taskCenter.purgeArchived", "taskCenter.workflow.open"]);
+    const pkg = require("./package.json");
+    assert.equal(manifest.version, pkg.version);
+    assert.deepEqual(copy(manifest.permissions), ["ui.view", "agent.tool.register", "agent.prompt.inject", "agent.extension"]);
+    assert.deepEqual(manifest.contributes.commands.map((command) => command.id), ["taskCenter.open", "taskCenter.purgeArchived"]);
+    assert.deepEqual([...f.commands.keys()], ["taskCenter.open", "taskCenter.purgeArchived"]);
     assert.deepEqual(copy(manifest.contributes.agentTools[2].schema.properties.action.enum), ["list"]);
     assert.deepEqual(f.tools.get("todo_write").schema, manifest.contributes.agentTools[0].schema);
     assert.deepEqual(f.tools.get("todo_read").planSafeActions, ["read"]);
     assert.deepEqual(f.tools.get("todo_history").planSafeActions, ["list"]);
+    assert.equal(f.eventHandlers.get("session:turnEnded").size, 1);
     assert.equal((await f.history({ action: "purge", confirm: true })).code, "INVALID_ARGUMENT");
     await f.api.onUnload();
     assert.equal(f.tools.size, 0); assert.equal(f.commands.size, 0);
+    assert.equal(f.eventHandlers.get("session:turnEnded").size, 0);
   } finally { await f.cleanup(); }
 });
 

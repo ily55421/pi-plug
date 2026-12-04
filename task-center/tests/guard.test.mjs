@@ -54,11 +54,13 @@ test("完成或取消原任务算进展，删除、重写、改名和重复任�
     assert.equal(madeProgress({ beforeTodos: [task()], todos: [task(), task("任务", status)] }), false);
   }
 });
-test("第N次无进展准确命中上限，原因与提醒总量分开", () => {
+test("无进展与提醒上限有明确原因，系统提示不包含任务正文", () => {
   const verdict = decideResidue({ todos: [task()], stall: 2, settings: { stallLimit: 3 } });
   assert.equal(verdict.action, "stopped"); assert.equal(verdict.reason, "stall_limit"); assert.equal(verdict.stall, 3);
   const capped = decideResidue({ todos: [task()], nudges: 2, settings: { maxNudges: 2, stallLimit: 10 } });
   assert.equal(capped.reason, "reminder_limit"); assert.ok(capped.text.includes("提醒次数上限"));
+  const reminder = decideResidue({ todos: [task("机密任务正文")], settings: { stallLimit: 10 } });
+  assert.ok(reminder.text.includes("todo_read")); assert.ok(!reminder.text.includes("机密任务正文"));
   assert.equal(decideResidue({ todos: [task()], sideEffect: true, nudges: 2, settings: { maxNudges: 2 } }).action, "none");
 });
 test("空清单、已结束和关闭守卫清零；达到上限不重复提示", () => {
@@ -68,11 +70,12 @@ test("空清单、已结束和关闭守卫清零；达到上限不重复提示",
   }
   assert.equal(decideResidue({ todos: [task()], stopped: true }).action, "none");
 });
-test("设置边界拒绝布尔阈值、超限、无穷值；文本只预览前三项", () => {
+test("设置边界拒绝布尔阈值、超限、无穷值；提醒不注入任务内容", () => {
   assert.deepEqual(normalizeSettings({ maxNudges: true, stallLimit: Infinity }), { enabled: true, maxNudges: 10, stallLimit: 3 });
   assert.equal(normalizeSettings({ maxNudges: "2", stallLimit: 99 }).maxNudges, 2);
-  const result = decideResidue({ todos: Array.from({ length: 5 }, (_, i) => task(`任务${i}`)) });
-  assert.equal(result.text.split("\n").filter((line) => line.startsWith("- ")).length, 3);
+  const result = decideResidue({ todos: Array.from({ length: 5 }, (_, i) => task(`机密任务${i}`)) });
+  assert.ok(!result.text.includes("机密任务"));
+  assert.ok(result.text.includes("5 项任务未完成"));
 });
 test("只启动不结束不累计；结束后仅准备提示，下次启动投递", async () => {
   const f = fixture(); f.put();

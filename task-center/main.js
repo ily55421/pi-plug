@@ -6,12 +6,6 @@ const state = require("./state.cjs");
 const storage = require("./storage.cjs");
 const manifest = require("./manifest.json");
 
-// 工作流按需加载，配置损坏不会阻止原有任务工具启动。
-let workflowController = null;
-function workflow() {
-  if (!workflowController) workflowController = require("./workflow/controller.cjs").createController({ dataPath, ui: () => pi.ui });
-  return workflowController;
-}
 
 // Different sessions share one index, so read/modify/write operations are serialized in-process.
 let writes = Promise.resolve();
@@ -312,39 +306,62 @@ async function executeArchivePurgeCommand() {
   } catch (error) { return errorResult(error); }
 }
 
-// The panel gets its session identity from the bridge when the plugin process cannot query it directly.
+// 面板身份：宿主能提供活动会话时以其为准；否则只接受与最近宿主回合一致的会话标识。
 let lastSessionId = null;
+let turnEventsRegistered = false;
 function rememberTurn(event) {
   const id = event?.sessionId ?? event?.payload?.sessionId;
   if (typeof id === "string" && id && id.length <= 512) lastSessionId = id;
+}
+function snapshotFields(payload) {
+  if (payload !== undefined && !state.record(payload)) state.fail("INVALID_ARGUMENT", "快照参数必须为对象。");
+  const value = payload ?? {};
+  const allowed = ["noActiveSession", "sessionId", "knownSessionId", "knownRunId", "knownRevision"];
+  if (Object.keys(value).some((key) => !allowed.includes(key))) state.fail("INVALID_ARGUMENT", "快照参数包含不支持的字段。");
+  if (value.sessionId !== undefined && (typeof value.sessionId !== "string" || value.sessionId.length > 512)) {
+    state.fail("INVALID_ARGUMENT", "sessionId 必须是不超过 512 字符的字符串。");
+  }
+  if (value.knownSessionId !== undefined && typeof value.knownSessionId !== "string") {
+    state.fail("INVALID_ARGUMENT", "knownSessionId 必须是字符串。");
+  }
+  if (value.knownRunId !== undefined && value.knownRunId !== null && typeof value.knownRunId !== "string") {
+    state.fail("INVALID_ARGUMENT", "knownRunId 必须是字符串或 null。");
+  }
+  if (value.knownRevision !== undefined && (!Number.isSafeInteger(value.knownRevision) || value.knownRevision < 0)) {
+    state.fail("INVALID_ARGUMENT", "knownRevision 必须是非负安全整数。");
+  }
+  return value;
 }
 async function identityOf(payload) {
   if (payload?.noActiveSession === true) state.fail("NO_ACTIVE_SESSION", "当前没有打开的会话。");
   if (typeof pi.session?.getActive === "function") {
     const active = await pi.session.getActive();
     const id = active?.sessionId ?? active?.id;
-    if (typeof id === "string" && id) return { id: state.sessionIdOf({ sessionId: id }), fromHost: true };
+    if (typeof id !== "string" || !id) state.fail("NO_ACTIVE_SESSION", "当前没有打开的会话。");
+    const hostId = state.sessionIdOf({ sessionId: id });
+    if (typeof payload?.sessionId === "string" && payload.sessionId && payload.sessionId !== hostId) {
+      state.fail("SESSION_CHANGED", "会话已切换，正在刷新任务。");
+    }
+    return hostId;
   }
-  if (typeof payload?.sessionId === "string" && payload.sessionId) {
-    return { id: state.sessionIdOf({ sessionId: payload.sessionId }), fromHost: false };
-  }
-  if (lastSessionId) return { id: state.sessionIdOf({ sessionId: lastSessionId }), fromHost: false };
-  state.fail("NO_ACTIVE_SESSION", "当前没有打开的会话。");
+  const requested = typeof payload?.sessionId === "string" && payload.sessionId ? payload.sessionId : lastSessionId;
+  if (!requested) state.fail("NO_ACTIVE_SESSION", "当前没有打开的会话。");
+  if (lastSessionId && requested !== lastSessionId) state.fail("SESSION_CHANGED", "请求的会话与最近宿主回合不一致，未读取任务。");
+  return state.sessionIdOf({ sessionId: requested });
 }
 
 async function onPanelInvoke(channel, payload) {
   try {
-    if (typeof channel === "string" && channel.startsWith("taskCenter.workflow.")) return await workflow().invoke(channel, payload);
     if (channel !== "taskCenter.snapshot") state.fail("UNKNOWN_CHANNEL", "不支持的任务中心接口。");
-    if (payload !== undefined && !state.record(payload)) state.fail("INVALID_ARGUMENT", "快照参数必须为对象。");
-    const { id: sessionId, fromHost } = await identityOf(payload);
+    const request = snapshotFields(payload);
+    const sessionId = await identityOf(request);
     await writes;
     const directory = await dataPath();
     const settings = await loadSettings(directory);
     const result = await snapshotOf(directory, settings, sessionId);
-    if (fromHost && (await identityOf()).id !== sessionId) state.fail("SESSION_CHANGED", "会话已切换，正在刷新任务。");
-    if (payload?.knownSessionId === sessionId && payload?.knownRunId === result.runId &&
-        payload?.knownRevision === result.revision) {
+    if ((await identityOf(request)) !== sessionId) state.fail("SESSION_CHANGED", "会话已切换，正在刷新任务。");
+    if (request.knownSessionId === sessionId && request.knownRunId === result.runId &&
+        request.knownRevision === result.revision) {
       return { ok: true, unchanged: true, sessionId, runId: result.runId, revision: result.revision };
     }
     return result;
@@ -355,7 +372,10 @@ const handlers = { todo_write: executeTodoWrite, todo_read: executeTodoRead, tod
 
 async function runOpenCommand() {
   try {
-    const sessionId = lastSessionId ?? (typeof pi.session?.getActive === "function" ? (await identityOf()).id : null);
+    let sessionId = lastSessionId;
+    if (!sessionId && typeof pi.session?.getActive === "function") {
+      try { sessionId = (await identityOf({})).id; } catch { sessionId = null; }
+    }
     if (typeof pi.ui.revealView === "function") {
       await pi.ui.revealView(sessionId ? { viewId: "tasks", sessionId } : { viewId: "tasks" });
     } else {
@@ -369,25 +389,16 @@ async function runArchivePurgeCommand() {
   return result;
 }
 
-async function onComposerTransform(request) {
-  return workflow().onComposerTransform(request);
-}
-async function runWorkflowOpenCommand() {
-  try { await pi.ui.revealView({ viewId: "workflows" }); }
-  catch (error) { await pi.ui.showToast(error.message, "error"); }
-}
-
 async function onLoad() {
   for (const descriptor of manifest.contributes.agentTools) {
     await pi.agent.registerTool({ ...descriptor, execute: handlers[descriptor.name] });
   }
   if (typeof pi.events?.on === "function") {
-    try { pi.events.on("session:turnEnded", rememberTurn); } catch { /* Older hosts may not expose event subscriptions. */ }
+    try { pi.events.on("session:turnEnded", rememberTurn); turnEventsRegistered = true; } catch { /* Older hosts may not expose event subscriptions. */ }
   }
   const commandRunners = {
     "taskCenter.open": runOpenCommand,
     "taskCenter.purgeArchived": runArchivePurgeCommand,
-    "taskCenter.workflow.open": runWorkflowOpenCommand,
   };
   for (const descriptor of manifest.contributes.commands) {
     const run = commandRunners[descriptor.id];
@@ -396,13 +407,17 @@ async function onLoad() {
 }
 async function onUnload() {
   await writes;
-  if (workflowController) await workflowController.settled();
+  if (turnEventsRegistered && typeof pi.events?.off === "function") {
+    try { await pi.events.off("session:turnEnded", rememberTurn); } catch { /* 卸载失败不阻塞其余清理。 */ }
+  }
+  turnEventsRegistered = false;
+  lastSessionId = null;
   await Promise.allSettled([
     ...manifest.contributes.agentTools.map((tool) => pi.agent.unregisterTool(tool.name)),
     ...manifest.contributes.commands.map((command) => pi.commands.unregister(command.id)),
   ]);
 }
 module.exports = {
-  onLoad, onUnload, onPanelInvoke, onComposerTransform,
+  onLoad, onUnload, onPanelInvoke,
   __test: { ...state, storage, executeTodoRead, executeTodoWrite, executeTodoHistory, executeArchivePurgeCommand, retentionLimit },
 };
