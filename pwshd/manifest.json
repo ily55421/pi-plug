@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.pwshd",
   "name": "常驻 PowerShell",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "短 PowerShell 命令的常驻通道。每条命令使用新 Runspace，但共享进程环境；工作目录必须可解析，已提交但结果未知的命令不会重放。",
   "i18n": {
     "en": {
@@ -24,14 +24,14 @@
     "agentTools": [
       {
         "name": "pwsh_run",
-        "description": "Run short PowerShell commands in a resident daemon. Use Bash for environment writes, process-wide state changes, long or interactive jobs, and exact exit codes. A fresh Runspace isolates variables/functions, not the process. Batches run in order by default without short-circuiting; parallel batches are for independent commands. Check each result's status: fallback=true means it did not start; unknown means it may have run, so do not replay it automatically.",
+        "description": "Run short PowerShell queries and object pipelines in a resident daemon. Prefer Read, Grep, or Glob for ordinary file reads, content searches, or file discovery. Use Bash for environment writes, process-wide state changes, long jobs, and exact exit codes; use a terminal for interactive commands. A fresh Runspace isolates variables/functions, not the process. Use commands[] for multiple short commands: batches run in order by default and ordinary failures do not short-circuit. Enable parallel only for independent commands with no shared side effects. Check each result's status: fallback=true only confirms it did not start; unknown means it may have run, so do not replay it automatically.",
         "risk": "medium",
         "schema": {
           "type": "object",
           "properties": {
             "command": {
               "type": "string",
-              "description": "One short PowerShell command. Provide command or commands."
+              "description": "One short PowerShell command, e.g. '$PSVersionTable.PSVersion.ToString()'. Provide command or commands."
             },
             "commands": {
               "type": "array",
@@ -42,7 +42,7 @@
             },
             "parallel": {
               "type": "boolean",
-              "description": "For commands[] only. Defaults to false; true runs up to four independent commands concurrently."
+              "description": "For commands[] only. Defaults to false; true runs up to four commands concurrently. Use it only if the commands are independent and have no shared side effects."
             },
             "batchTimeoutMs": {
               "type": "number",
