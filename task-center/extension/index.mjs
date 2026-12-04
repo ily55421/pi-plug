@@ -21,8 +21,10 @@ function guardSettings(settings) {
   return normalizeSettings({ enabled: settings.guardEnabled, maxNudges: settings.maxNudges, stallLimit: settings.stallLimit });
 }
 function sessionKeyOf(event, ctx) {
+  // 与 main.js 的 rememberTurn 保持一致：宿主事件会话标识可能在 event.payload.sessionId。
   const fromCtx = ctx?.sessionManager?.getSessionId?.();
-  return state.sessionIdOf({ sessionId: fromCtx ?? event?.sessionId });
+  const fromEvent = event?.sessionId ?? event?.payload?.sessionId;
+  return state.sessionIdOf({ sessionId: fromCtx ?? fromEvent });
 }
 function freshGuard(runId = null, at = 0) {
   return { runId, nudges: 0, stall: 0, stopped: false, running: false, sideEffect: false, failed: false, baseline: null, pending: null, last: null, error: null, touchedAt: at };

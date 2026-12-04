@@ -20,8 +20,13 @@ const HASH_FILE_RE = /^([a-f0-9]{64})\.json$/;
 const metricsState = {
   settingsReads: 0, sessionReads: 0, cacheHits: 0, fileReads: 0,
   writes: 0, archives: 0, migrations: 0, readMs: 0, parseMs: 0, writeMs: 0,
+  archiveReads: 0, archiveCacheHits: 0,
 };
 const cache = new Map();
+// 归档目录清单缓存：归档文件写入后不再被修改，目录 mtime 足以判断增删；命中时避免逐文件 lstat。
+const archiveCache = new Map();
+// 持久化索引对象从不被原地修改（变更都产生新对象），按引用缓存校验结果，避免每次容量计算重算全部 sha256。
+const validatedIndexes = new WeakSet();
 
 function resetMetrics() {
   for (const key of Object.keys(metricsState)) metricsState[key] = 0;
@@ -92,10 +97,10 @@ async function assertSafeTarget(directory, target, checkLeaf = false) {
   }
   return targetPath;
 }
-
-// Validate persistent index data before it can influence a file operation or capacity calculation.
 function validateIndex(index) {
   if (!state.record(index)) state.fail("STATE_CORRUPT", "会话清单索引格式损坏，原数据未覆盖。");
+  // 索引对象只在读取时由 JSON 解析产生、写入时通过扩展创建新对象，从不被原地修改；引用命中即可跳过。
+  if (validatedIndexes.has(index)) return index;
   for (const [hash, entry] of Object.entries(index)) {
     assertHash(hash);
     if (!state.record(entry) || typeof entry.id !== "string" || !entry.id.trim() || entry.id.length > 512 ||
@@ -110,6 +115,7 @@ function validateIndex(index) {
       state.fail("STATE_CORRUPT", "会话清单索引条目不符合存储契约，原数据未覆盖。");
     }
   }
+  validatedIndexes.add(index);
   return index;
 }
 
@@ -318,6 +324,7 @@ async function archiveSessionFile(directory, hash) {
   }
   cache.delete(from);
   cache.delete(to);
+  archiveCache.delete(archive);
   metricsState.archives++;
   return true;
 }
@@ -340,6 +347,7 @@ async function purgeArchived(directory, hashes) {
     if (errorCode) failed.push({ hash, code: errorCode });
     else removed.push(hash);
   }
+  archiveCache.delete(pathsOf(directory).archive);
   return { removed, failed };
 }
 
@@ -367,18 +375,33 @@ async function purgeOrphanedArchives(directory, indexedHashes) {
     } catch (error) { failed.push({ hash: match[1], code: error.code || "STORAGE_WRITE_FAILED" }); }
     cache.delete(file);
   }
+  archiveCache.delete(folder);
   return { removed, failed };
 }
 
 // Include indexed archives and any older orphaned archive files in the total storage budget.
+// 归档文件写入后不再被修改，目录 mtime/ctime 足以判断文件增删；命中缓存时跳过 readdir 与逐文件 lstat。
 async function archiveInventory(directory) {
   const folder = pathsOf(directory).archive;
-  let names;
+  let info;
   try {
     await assertSafeTarget(directory, folder, true);
-    names = await readdir(folder);
+    info = await stat(folder);
   } catch (error) {
-    if (error.code === "ENOENT" || error.code === "ENOTDIR") return new Map();
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") { archiveCache.delete(folder); return new Map(); }
+    if (error.code === "STATE_CORRUPT") throw error;
+    state.fail("STORAGE_READ_FAILED", "归档目录读取失败，无法确认任务数据容量。");
+  }
+  if (!info.isDirectory()) { archiveCache.delete(folder); return new Map(); }
+  const cached = archiveCache.get(folder);
+  if (cached && cached.mtimeMs === info.mtimeMs && cached.ctimeMs === info.ctimeMs) {
+    metricsState.archiveCacheHits++;
+    return new Map(cached.files);
+  }
+  let names;
+  try { names = await readdir(folder); }
+  catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") { archiveCache.delete(folder); return new Map(); }
     if (error.code === "STATE_CORRUPT") throw error;
     state.fail("STORAGE_READ_FAILED", "归档目录读取失败，无法确认任务数据容量。");
   }
@@ -389,15 +412,17 @@ async function archiveInventory(directory) {
     const file = fileForHash(directory, match[1], true);
     try {
       await assertSafeTarget(directory, file, true);
-      const info = await lstat(file);
-      if (info.isFile()) files.set(match[1], info.size);
+      const fileInfo = await lstat(file);
+      if (fileInfo.isFile()) files.set(match[1], fileInfo.size);
     } catch (error) {
       if (error.code !== "ENOENT") {
         state.fail(error.code === "STATE_CORRUPT" ? "STATE_CORRUPT" : "STORAGE_READ_FAILED", "归档文件状态读取失败，无法确认任务数据容量。");
       }
     }
   }
-  return files;
+  metricsState.archiveReads++;
+  archiveCache.set(folder, { mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, files });
+  return new Map(files);
 }
 
 function capacityOf(settings, options = {}) {
@@ -437,9 +462,14 @@ function capacityOf(settings, options = {}) {
   };
 }
 
+function invalidateArchiveCache(directory) {
+  archiveCache.delete(pathsOf(directory).archive);
+}
+
 function invalidate(directory, sessionId) {
   const paths = pathsOf(directory);
   cache.delete(paths.settings);
+  archiveCache.delete(paths.archive);
   if (sessionId !== undefined) {
     cache.delete(fileOf(directory, sessionId));
     cache.delete(fileOf(directory, sessionId, true));

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.task-center",
   "name": "任务中心",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "会话隔离的任务清单与进度助手。",
   "i18n": {
     "en": {

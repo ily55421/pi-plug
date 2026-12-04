@@ -197,3 +197,42 @@ test("索引达到上限时拒绝新记录而不是丢弃归档索引", () => {
   assert.equal(Object.keys(index).length, storage.MAX_INDEX_ENTRIES, "原索引必须保持完整");
   assert.equal(Object.keys(withCurrent).length, storage.MAX_INDEX_ENTRIES + 1);
 });
+
+test("归档目录清单按目录 mtime/ctime 缓存，增删后自动重读", async () => {
+  const directory = await scratch();
+  try {
+    storage.resetMetrics();
+    // 目录不存在时返回空 Map，不缓存
+    assert.equal((await storage.archiveInventory(directory)).size, 0);
+    assert.equal(storage.metrics().archiveCacheHits, 0);
+
+    const arc = join(directory, "sessions", "archive");
+    await mkdir(arc, { recursive: true });
+    const hex = (i) => i.toString(16).padStart(64, "0");
+    await writeFile(join(arc, `${hex(1)}.json`), "a");
+    await writeFile(join(arc, `${hex(2)}.json`), "bb");
+    const first = await storage.archiveInventory(directory);
+    assert.equal(first.size, 2);
+    const afterFirst = storage.metrics();
+    assert.equal(afterFirst.archiveReads, 1);
+
+    // 未变化：命中缓存，不再 readdir/lstat
+    const cached = await storage.archiveInventory(directory);
+    assert.deepEqual([...cached].sort(), [...first].sort());
+    const afterCached = storage.metrics();
+    assert.equal(afterCached.archiveCacheHits, afterFirst.archiveCacheHits + 1);
+    assert.equal(afterCached.archiveReads, afterFirst.archiveReads, "缓存命中不重读盘");
+
+    // 新增文件：目录 mtime 变化，重读
+    await writeFile(join(arc, `${hex(3)}.json`), "ccc");
+    const refreshed = await storage.archiveInventory(directory);
+    assert.equal(refreshed.size, 3);
+    assert.equal(storage.metrics().archiveReads, afterFirst.archiveReads + 1);
+
+    // 清理后失效
+    await storage.purgeArchived(directory, [hex(1)]);
+    const afterPurge = await storage.archiveInventory(directory);
+    assert.equal(afterPurge.size, 2);
+    assert.equal(afterPurge.has(hex(1)), false);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

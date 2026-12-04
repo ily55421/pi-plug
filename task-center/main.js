@@ -372,9 +372,10 @@ const handlers = { todo_write: executeTodoWrite, todo_read: executeTodoRead, tod
 
 async function runOpenCommand() {
   try {
+    // identityOf 返回会话标识字符串本身，不是对象；取 .id 会恒为 undefined。
     let sessionId = lastSessionId;
     if (!sessionId && typeof pi.session?.getActive === "function") {
-      try { sessionId = (await identityOf({})).id; } catch { sessionId = null; }
+      try { sessionId = await identityOf({}); } catch { sessionId = null; }
     }
     if (typeof pi.ui.revealView === "function") {
       await pi.ui.revealView(sessionId ? { viewId: "tasks", sessionId } : { viewId: "tasks" });

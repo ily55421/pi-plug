@@ -156,6 +156,9 @@ test("关闭开关清理待提醒；关闭会话清理本地状态", async () =>
 });
 test("会话身份以宿主ctx为准，缺少身份不共享回退状态", () => {
   assert.equal(sessionKeyOf({ sessionId: "伪造" }, { sessionManager: { getSessionId: () => "真实" } }), "真实");
+  // 宿主事件的会话标识可能在 event.payload.sessionId（与 main.js rememberTurn 一致）。
+  assert.equal(sessionKeyOf({ payload: { sessionId: "事件会话" } }, {}), "事件会话");
+  assert.equal(sessionKeyOf({ sessionId: "顶层" }, {}), "顶层");
   assert.throws(() => sessionKeyOf({}, {}), { code: "SESSION_REQUIRED" });
 });
 test("真实文件读取区分未建立、损坏和新格式状态", async () => {

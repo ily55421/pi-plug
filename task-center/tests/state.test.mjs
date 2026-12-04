@@ -491,3 +491,17 @@ test("todo_history 只读查看旧版内联数据，不在查询时触发迁移"
     assert.equal(existsSync(f.file("A")), true);
   } finally { await f.cleanup(); }
 });
+
+test("打开命令把当前会话传给 revealView，不误取 .id", async () => {
+  const f = await fixture();
+  try {
+    f.active = "A";
+    await f.api.onLoad();
+    const calls = [];
+    f.pi.ui.revealView = async (input) => { calls.push(input); };
+    await f.commands.get("taskCenter.open").run();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].viewId, "tasks");
+    assert.equal(calls[0].sessionId, "A", "identityOf 返回字符串，不能再取 .id");
+  } finally { await f.api.onUnload(); await f.cleanup(); }
+});
