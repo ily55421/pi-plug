@@ -1,0 +1,92 @@
+{
+  "version": "0.2.1",
+  "recordedAt": "2026-12-06T11:33:47.8501374Z",
+  "checks": {
+    "realPyright": true,
+    "realTypeScript": true,
+    "officialRunner": true,
+    "pass": 66,
+    "tests": 70,
+    "lifecycleRegressionsPassed": true,
+    "checkExitCode": 0,
+    "fail": 0,
+    "javascriptFiles": 31,
+    "skipped": 4
+  },
+  "skipped": [
+    "jdtls: 2 项未配置入口",
+    "gopls: 未配置入口",
+    "Windows 符号链接权限"
+  ],
+  "hostRunnerSha256": "1c533dc27208059dfc92c3ec0a46f30c8ccf53cf7bbe2a22b5d062f75ae44312",
+  "sources": [
+    {
+      "file": "manifest.json",
+      "sha256": "1b79f20090ac57839359d5bdf5338be771eb99c223aa215e4e644c4024d2894a"
+    },
+    {
+      "file": "package.json",
+      "sha256": "d8a2b88db13e61c0140aea4a16579755ec3d715b6ba43ec70796f50eb6817c8c"
+    },
+    {
+      "file": "main.js",
+      "sha256": "50bec1a13932f6084e8458530cd40f2a909493287cb3065a04f3667cf0062891"
+    },
+    {
+      "file": "README.md",
+      "sha256": "0df40950a0f2e36ff9537bbf2f300c7ed3aabde3dfd5bfd7fe451b109bdab268"
+    },
+    {
+      "file": "reports/生命周期修复状态.md",
+      "sha256": "16be692a6faa046f02b440c0c61cc7a749e3cac0e4f0be8d2ff0485580db5ba3"
+    },
+    {
+      "file": "scripts/check.mjs",
+      "sha256": "a1eccee4cab30b2fff41a0d242c911bd4a0ea71d68811613f54c8d26b787af93"
+    },
+    {
+      "file": "extension/config.mjs",
+      "sha256": "aae82a4b521d05800a97452bbfccc3f00745a64e25a0001ff820e36805813e53"
+    },
+    {
+      "file": "extension/diagnostics.mjs",
+      "sha256": "78097edf6b346249a479fa4b650dea3325b73b098c27311799acf8d45d3c057d"
+    },
+    {
+      "file": "extension/errors.mjs",
+      "sha256": "71867c75f22dec9e2ebf8253264d712ee569997cae526609937d10cabdae59a5"
+    },
+    {
+      "file": "extension/index.mjs",
+      "sha256": "05b231d8207a52cfc3f5ac9bf7796283302e3511e749941aa3e9d74af97c0e58"
+    },
+    {
+      "file": "extension/jsonrpc.mjs",
+      "sha256": "6f0a4acad57b493a4d72033c7044294e523ef082c200552e61062f7b062597e2"
+    },
+    {
+      "file": "extension/lsp-client.mjs",
+      "sha256": "dd425c555d1c42f4ad4fa354ac88ddbd95244b38fe79121766a9a1a69d737911"
+    },
+    {
+      "file": "extension/lsp-manager.mjs",
+      "sha256": "523b489a78b3d969c04094fc15e0c7e997b9dfda46ae312f5d754a0d27a516a3"
+    },
+    {
+      "file": "extension/process-tree.mjs",
+      "sha256": "2a5d5870e595e2abc3cff8bb61bdaaa20321eb471ab2d074019a7778e01dccdb"
+    },
+    {
+      "file": "extension/server-command.mjs",
+      "sha256": "cf7ebca881f752287958e01c4f22592879a5c4990fac61353e93b9b772d22fcf"
+    },
+    {
+      "file": "extension/tool.mjs",
+      "sha256": "e8311c83220451c7d13386ac12370914bb2b9a21f67a6be9cb8e27228cf34e00"
+    },
+    {
+      "file": "extension/workspace.mjs",
+      "sha256": "82536c42933585b84d68c9717f9b12881068e202abb051c7fe73d656687dc345"
+    }
+  ]
+}

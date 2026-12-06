@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import test from "node:test";
+import { diagnosticsAfterEdit } from "../extension/tool.mjs";
+import { realEntry, mainText, cleanText, realFixture } from "./real-fixture.mjs";
+
+// 容器必须设置入口；本机默认测试明确显示未配置的真实服务器用例为跳过。
+test("real TypeScript server: cross-file semantics and edit/fix diagnostics", { skip: !realEntry, timeout: 60000 }, async (t) => {
+  const f = await realFixture();
+  t.after(f.close);
+  const position = { path: "main.ts", line: 2, utf16Column: mainText.split("\n")[1].indexOf("add") + 1 };
+  const hover = await f.run({ ...position, action: "hover" });
+  assert.equal(hover.details.ok, true, JSON.stringify(hover.details));
+  assert.match(hover.details.text, /add/);
+  const definition = await f.run({ ...position, action: "definition" });
+  assert.equal(definition.details.ok, true);
+  assert.ok(definition.details.items.some((item) => item.path === "lib.ts"), JSON.stringify(definition.details));
+  const references = await f.run({ action: "references", path: "lib.ts", line: 1, utf16Column: 17, includeDeclaration: true });
+  assert.equal(references.details.ok, true, JSON.stringify(references.details));
+  assert.ok(references.details.items.some((item) => item.path === "main.ts"));
+  assert.ok(references.details.items.some((item) => item.path === "lib.ts"));
+  const symbols = await f.run({ action: "documentSymbols", path: "main.ts" });
+  assert.equal(symbols.details.ok, true);
+  assert.ok(symbols.details.items.some((item) => item.name === "result"));
+  const workspaceSymbols = await f.run({ action: "workspaceSymbols", query: "add", path: "lib.ts" });
+  assert.equal(workspaceSymbols.details.ok, true, JSON.stringify(workspaceSymbols.details));
+  assert.ok(workspaceSymbols.details.items.some((item) => item.name === "add"));
+  const diagnostic = await f.run({ action: "diagnostics", path: "main.ts" });
+  assert.equal(diagnostic.details.ok, true, JSON.stringify(diagnostic.details));
+  assert.equal(diagnostic.details.fresh, true, JSON.stringify(diagnostic.details));
+  assert.ok(diagnostic.details.items.some((item) => item.code === "2322"));
+  await writeFile(path.join(f.root, "main.ts"), mainText + "// 触发新一版诊断\n");
+  const event = { toolName: "Write", input: { path: "main.ts" }, content: [{ type: "text", text: "write-ok" }], isError: false };
+  const hook = await diagnosticsAfterEdit({ manager: f.manager, event, cwd: f.root, sessionId: "real" });
+  assert.match(hook?.content?.at(-1)?.text ?? "", /2322/);
+  assert.deepEqual(hook.content[0], event.content[0]);
+  await writeFile(path.join(f.root, "main.ts"), cleanText);
+  const fixed = await f.run({ action: "diagnostics", path: "main.ts" });
+  assert.equal(fixed.details.fresh, true, JSON.stringify(fixed.details));
+  assert.deepEqual(fixed.details.items, []);
+  // 不再查询 lib.ts，只在磁盘修改它；main.ts 必须看到依赖的新类型。
+  await writeFile(path.join(f.root, "lib.ts"), 'export function add(a: number, b: number): string { return "changed"; }\n');
+  const dependencyError = await f.run({ action: "diagnostics", path: "main.ts" });
+  assert.equal(dependencyError.details.fresh, true, JSON.stringify(dependencyError.details));
+  assert.ok(dependencyError.details.items.some((item) => item.code === "2322"));
+  await writeFile(path.join(f.root, "lib.ts"), "export function add(a: number, b: number): number { return a + b; }\n");
+  const dependencyFixed = await f.run({ action: "diagnostics", path: "main.ts" });
+  assert.equal(dependencyFixed.details.fresh, true, JSON.stringify(dependencyFixed.details));
+  assert.deepEqual(dependencyFixed.details.items, []);
+});

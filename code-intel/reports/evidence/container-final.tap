@@ -1,0 +1,268 @@
+TAP version 13
+# Subtest: diagnose invalid workspace path classification
+ok 1 - diagnose invalid workspace path classification
+  ---
+  duration_ms: 6.301246
+  type: 'test'
+  ...
+# Subtest: extension uses the v0.24 five-argument execution signature and session context
+ok 2 - extension uses the v0.24 five-argument execution signature and session context
+  ---
+  duration_ms: 41.711516
+  type: 'test'
+  ...
+# Subtest: successful Write with file_path alias appends a diagnostic without altering original details
+ok 3 - successful Write with file_path alias appends a diagnostic without altering original details
+  ---
+  duration_ms: 48.402395
+  type: 'test'
+  ...
+# Subtest: disabled diagnostics, unrelated tools and failed edits pass through
+ok 4 - disabled diagnostics, unrelated tools and failed edits pass through
+  ---
+  duration_ms: 2.616285
+  type: 'test'
+  ...
+# Subtest: hook fails open for invalid configuration, absent server and path escape
+ok 5 - hook fails open for invalid configuration, absent server and path escape
+  ---
+  duration_ms: 2.960626
+  type: 'test'
+  ...
+# Subtest: cancelled execution does not start a server and unknown arguments cannot select commands
+ok 6 - cancelled execution does not start a server and unknown arguments cannot select commands
+  ---
+  duration_ms: 2.477471
+  type: 'test'
+  ...
+# Subtest: official v0.24.0 loader: tools, hook folding, shared sessions and disposal
+ok 7 - official v0.24.0 loader: tools, hook folding, shared sessions and disposal
+  ---
+  duration_ms: 185.238433
+  type: 'test'
+  ...
+# Subtest: official loader with real TypeScript: semantic query and Edit diagnostic roundtrip
+ok 8 - official loader with real TypeScript: semantic query and Edit diagnostic roundtrip
+  ---
+  duration_ms: 745.172808
+  type: 'test'
+  ...
+# Subtest: real stdio process supports all actions and didChange
+ok 9 - real stdio process supports all actions and didChange
+  ---
+  duration_ms: 72.74556
+  type: 'test'
+  ...
+# Subtest: shared initialization survives cancellation of one caller
+ok 10 - shared initialization survives cancellation of one caller
+  ---
+  duration_ms: 178.50034
+  type: 'test'
+  ...
+# Subtest: same relative name in simultaneous workspaces never crosses roots
+ok 11 - same relative name in simultaneous workspaces never crosses roots
+  ---
+  duration_ms: 26.610247
+  type: 'test'
+  ...
+# Subtest: request timeout and abort send cancellation and clear pending entries
+ok 12 - request timeout and abort send cancellation and clear pending entries
+  ---
+  duration_ms: 117.604626
+  type: 'test'
+  ...
+# Subtest: session shutdown cancels only that session and closes the last owner
+ok 13 - session shutdown cancels only that session and closes the last owner
+  ---
+  duration_ms: 33.46008
+  type: 'test'
+  ...
+# Subtest: missing executable and startup timeout produce actionable codes
+ok 14 - missing executable and startup timeout produce actionable codes
+  ---
+  duration_ms: 214.120106
+  type: 'test'
+  ...
+# Subtest: unsupported methods and oversized queries fail before semantic requests
+ok 15 - unsupported methods and oversized queries fail before semantic requests
+  ---
+  duration_ms: 23.303624
+  type: 'test'
+  ...
+# Subtest: crashing server receives at most two restarts within its window
+ok 16 - crashing server receives at most two restarts within its window
+  ---
+  duration_ms: 65.570068
+  type: 'test'
+  ...
+# Subtest: bad frames close transport and fragmented frames remain supported
+ok 17 - bad frames close transport and fragmented frames remain supported
+  ---
+  duration_ms: 44.970879
+  type: 'test'
+  ...
+# Subtest: push diagnostics reject old versions while waiting for matching clean results
+ok 18 - push diagnostics reject old versions while waiting for matching clean results
+  ---
+  duration_ms: 126.879511
+  type: 'test'
+  ...
+# Subtest: pull diagnostics are correlated with the synchronized version
+ok 19 - pull diagnostics are correlated with the synchronized version
+  ---
+  duration_ms: 22.528102
+  type: 'test'
+  ...
+# Subtest: versionless diagnostics remain visible as stale but never enter the edit hook
+ok 20 - versionless diagnostics remain visible as stale but never enter the edit hook
+  ---
+  duration_ms: 224.894507
+  type: 'test'
+  ...
+# Subtest: edit hook preserves original blocks and warning severity/coordinates
+ok 21 - edit hook preserves original blocks and warning severity/coordinates
+  ---
+  duration_ms: 38.426292
+  type: 'test'
+  ...
+# Subtest: hook cold startup is bounded and failed edits never initialize LSP
+ok 22 - hook cold startup is bounded and failed edits never initialize LSP
+  ---
+  duration_ms: 84.654442
+  type: 'test'
+  ...
+# Subtest: configuration replacement stops the previous child without accumulating clients
+ok 23 - configuration replacement stops the previous child without accumulating clients
+  ---
+  duration_ms: 48.908949
+  type: 'test'
+  ...
+# Subtest: stop cleans owned descendants as well as the immediate process
+ok 24 - stop cleans owned descendants as well as the immediate process
+  ---
+  duration_ms: 25.933558
+  type: 'test'
+  ...
+# Subtest: document and open-file limits reject oversized workloads
+ok 25 - document and open-file limits reject oversized workloads
+  ---
+  duration_ms: 27.618072
+  type: 'test'
+  ...
+# Subtest: idle clients close without dropping the live session root binding
+ok 26 - idle clients close without dropping the live session root binding
+  ---
+  duration_ms: 57.623971
+  type: 'test'
+  ...
+# Subtest: stopping during crash cleanup prevents a queued restart from escaping ownership
+ok 27 - stopping during crash cleanup prevents a queued restart from escaping ownership
+  ---
+  duration_ms: 31.917002
+  type: 'test'
+  ...
+# Subtest: cancelling a queued sync never releases the underlying file queue early
+ok 28 - cancelling a queued sync never releases the underlying file queue early
+  ---
+  duration_ms: 62.672961
+  type: 'test'
+  ...
+# Subtest: explicit pull diagnostics refresh after a synchronized dependency changes
+ok 29 - explicit pull diagnostics refresh after a synchronized dependency changes
+  ---
+  duration_ms: 25.211975
+  type: 'test'
+  ...
+# Subtest: real TypeScript server: cross-file semantics and edit/fix diagnostics
+ok 30 - real TypeScript server: cross-file semantics and edit/fix diagnostics
+  ---
+  duration_ms: 790.910158
+  type: 'test'
+  ...
+# Subtest: framing handles split/multiple messages and UTF-8
+ok 31 - framing handles split/multiple messages and UTF-8
+  ---
+  duration_ms: 1.733374
+  type: 'test'
+  ...
+# Subtest: framing rejects duplicate/missing/oversized Content-Length
+ok 32 - framing rejects duplicate/missing/oversized Content-Length
+  ---
+  duration_ms: 1.39169
+  type: 'test'
+  ...
+# Subtest: server registry defaults, overrides, and extension conflicts
+ok 33 - server registry defaults, overrides, and extension conflicts
+  ---
+  duration_ms: 4.634565
+  type: 'test'
+  ...
+# Subtest: server command arguments remain configuration-only and environment is filtered
+ok 34 - server command arguments remain configuration-only and environment is filtered
+  ---
+  duration_ms: 0.854385
+  type: 'test'
+  ...
+# Subtest: workspace resolves relative files and rejects escapes and remote roots
+ok 35 - workspace resolves relative files and rejects escapes and remote roots
+  ---
+  duration_ms: 6.325164
+  type: 'test'
+  ...
+# Subtest: symlink escape is rejected when the platform allows symlink creation
+ok 36 - symlink escape is rejected when the platform allows symlink creation
+  ---
+  duration_ms: 2.072762
+  type: 'test'
+  ...
+# Subtest: locations stay relative inside the workspace and external paths are opaque
+ok 37 - locations stay relative inside the workspace and external paths are opaque
+  ---
+  duration_ms: 0.441191
+  type: 'test'
+  ...
+# Subtest: hook diagnostics are bounded and workspace symbols retain locations
+ok 38 - hook diagnostics are bounded and workspace symbols retain locations
+  ---
+  duration_ms: 12.592042
+  type: 'test'
+  ...
+# Subtest: tool status and invalid paths return structured errors
+ok 39 - tool status and invalid paths return structured errors
+  ---
+  duration_ms: 4.172399
+  type: 'test'
+  ...
+# Subtest: session retain/release is root-scoped and idempotent
+ok 40 - session retain/release is root-scoped and idempotent
+  ---
+  duration_ms: 1.784511
+  type: 'test'
+  ...
+# Subtest: Windows npm recipes resolve installed scripts without a shell
+ok 41 - Windows npm recipes resolve installed scripts without a shell
+  ---
+  duration_ms: 1.95726
+  type: 'test'
+  ...
+# Subtest: workspace root URI has no artificial trailing separator
+ok 42 - workspace root URI has no artificial trailing separator
+  ---
+  duration_ms: 0.673569
+  type: 'test'
+  ...
+# Subtest: Windows teardown destroys owned pipes even after the parent has exited
+ok 43 - Windows teardown destroys owned pipes even after the parent has exited
+  ---
+  duration_ms: 0.539114
+  type: 'test'
+  ...
+1..43
+# tests 43
+# suites 0
+# pass 43
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 3701.30178

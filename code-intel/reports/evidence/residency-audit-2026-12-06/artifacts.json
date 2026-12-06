@@ -1,0 +1,82 @@
+[
+  {
+    "file": "benchmark.json",
+    "bytes": 789858,
+    "sha256": "d2facc02ef17a6e4f38311158cf6fd6d1b86418d75dd716b0c9cd3ff0d186eaf"
+  },
+  {
+    "file": "environment.json",
+    "bytes": 3164,
+    "sha256": "56c5b8c31dec7cd7b76fbda6065ae4e8a8881b1bc6db2e929b54b04d0e829b4a"
+  },
+  {
+    "file": "benchmark.log",
+    "bytes": 5859,
+    "sha256": "556172bd02c0fe5173044399e1b9f3d3710f2be2291a8e4643d0340406b65dd0"
+  },
+  {
+    "file": "current-check.log",
+    "bytes": 343,
+    "sha256": "b6d5ca05c7b279bbf747c973550486bf472f175043a70074a5a07c388bb190cb"
+  },
+  {
+    "file": "current-tests.log",
+    "bytes": 6015,
+    "sha256": "ea6bcbacb9714d74d43fe14fbbb0905e568e42e4de0fd6fd76c7c110350d5713"
+  },
+  {
+    "file": "host-before.log",
+    "bytes": 214,
+    "sha256": "f8983a3b3703b4c97764c3e044121b102c837f81d358cc946349facd88b2f67d"
+  },
+  {
+    "file": "host-after.log",
+    "bytes": 887,
+    "sha256": "6adb8e99d6002f6e4d051ef476e675187a629155aee45a7042ea2dbfacd5e246"
+  },
+  {
+    "file": "lifecycle-probe.json",
+    "bytes": 1024,
+    "sha256": "c4edaad1aea5aa505073a7e2259d55d9172515166f075e70adb7cc450fc4af54"
+  },
+  {
+    "file": "lifecycle-probe.log",
+    "bytes": 1072,
+    "sha256": "ab2ccb268747e1aa5e3afc6f12a2bc041b7f80d297c715dd4086b17858ecd140"
+  },
+  {
+    "file": "installed-comparison.json",
+    "bytes": 913,
+    "sha256": "010ac63d7f90811816e06da1023f5c5d33e56a4ac17e952f47639424733cc92e"
+  },
+  {
+    "file": "source-unchanged.json",
+    "bytes": 738,
+    "sha256": "c035288622a92f5a050fc18484a2f613bb1bc127bbde450c7e30b4e7cc1f3b10"
+  },
+  {
+    "file": "prepare.mjs",
+    "bytes": 4714,
+    "sha256": "872742b28a3958b34cfeb5bcdbfe58951d3039d670e59b9ca581f442590517e2"
+  },
+  {
+    "file": "benchmark.mjs",
+    "bytes": 18096,
+    "sha256": "30203248ffaa43fada5e660d2804f7b74732bbf7cc698c9f6cd1f683e6a6b40a"
+  },
+  {
+    "file": "lifecycle-probe.mjs",
+    "bytes": 3706,
+    "sha256": "61f1d10f6521c8ecdb336c5ad2b4e706d9751f4149261da704c21aaf372e4874"
+  },
+  {
+    "file": "sources.zip",
+    "bytes": 1164034,
+    "sha256": "d5f06ea2dddeec7dc5d72a48695dd193c8c94b459948812621a473f7b946df2f"
+  },
+  {
+    "file": "host-version.json",
+    "bytes": 276,
+    "sha256": "a8f914712ca1d159e84c1381cd13f0c8a047ddc17b4ee40338d1506f2d6459fb"
+  }
+]

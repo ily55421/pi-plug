@@ -1,0 +1,42 @@
+[
+  {
+    "file": "candidate-info.json",
+    "sha256": "6d8c15f8b62ace1fc1456f1e3f640423a3c9b3adca018feb52c10be10cb25f11"
+  },
+  {
+    "file": "prepare-candidate.mjs",
+    "sha256": "7ed377dbc98873713e97cc655ea0e76eae2d1946d9a7437a132f68270935f8e0"
+  },
+  {
+    "file": "baseline-host.log",
+    "sha256": "b2600b7a2e3dfb1d6278b689a7ab5d1876ce1b499746faa971da339d98609cb0"
+  },
+  {
+    "file": "workspace-check-final.log",
+    "sha256": "6d481f56a0e0e893f799c04864af32c644104181f7670fc80eacb98ec3d16242"
+  },
+  {
+    "file": "workspace-host-final.log",
+    "sha256": "006f95461706b7120b5aefb63a95c55b44aceb6f7592cfc142223e20ede98ede"
+  },
+  {
+    "file": "workspace-tests-final.log",
+    "sha256": "56abd57c43c448dae3c499d51517d21c54c46306786d2d27414d2c266779be67"
+  },
+  {
+    "file": "workspace-lifecycle.log",
+    "sha256": "351cff907b4a88a6742fd97ce7ab8fcb3a0b00b20322f6b0a64b29c9498b8120"
+  },
+  {
+    "file": "candidate-check.log",
+    "sha256": "6d481f56a0e0e893f799c04864af32c644104181f7670fc80eacb98ec3d16242"
+  },
+  {
+    "file": "candidate-tests.log",
+    "sha256": "5c61ee0187f56c7bdafd98a7c1fd9bac459a54b26094f3b8a1ce97f77c89f0dc"
+  },
+  {
+    "file": "candidate-source.zip",
+    "sha256": "c700b584c9b951b56877e440159562f3bc59b00784a78d6a1cdfe28ca4173ffd"
+  }
+]

@@ -1,0 +1,239 @@
+TAP version 13
+# Subtest: diagnose invalid workspace path classification
+ok 1 - diagnose invalid workspace path classification
+  ---
+  duration_ms: 6.091381
+  type: 'test'
+  ...
+# Subtest: extension uses the v0.24 five-argument execution signature and session context
+ok 2 - extension uses the v0.24 five-argument execution signature and session context
+  ---
+  duration_ms: 41.60271
+  type: 'test'
+  ...
+# Subtest: successful Write with file_path alias appends a diagnostic without altering original details
+ok 3 - successful Write with file_path alias appends a diagnostic without altering original details
+  ---
+  duration_ms: 47.046885
+  type: 'test'
+  ...
+# Subtest: disabled diagnostics, unrelated tools and failed edits pass through
+ok 4 - disabled diagnostics, unrelated tools and failed edits pass through
+  ---
+  duration_ms: 2.367481
+  type: 'test'
+  ...
+# Subtest: hook fails open for invalid configuration, absent server and path escape
+ok 5 - hook fails open for invalid configuration, absent server and path escape
+  ---
+  duration_ms: 2.476456
+  type: 'test'
+  ...
+# Subtest: cancelled execution does not start a server and unknown arguments cannot select commands
+ok 6 - cancelled execution does not start a server and unknown arguments cannot select commands
+  ---
+  duration_ms: 1.842691
+  type: 'test'
+  ...
+# Subtest: official v0.24.0 loader: tools, hook folding, shared sessions and disposal
+ok 7 - official v0.24.0 loader: tools, hook folding, shared sessions and disposal
+  ---
+  duration_ms: 190.964962
+  type: 'test'
+  ...
+# Subtest: real stdio process supports all actions and didChange
+ok 8 - real stdio process supports all actions and didChange
+  ---
+  duration_ms: 74.570576
+  type: 'test'
+  ...
+# Subtest: shared initialization survives cancellation of one caller
+ok 9 - shared initialization survives cancellation of one caller
+  ---
+  duration_ms: 178.498284
+  type: 'test'
+  ...
+# Subtest: same relative name in simultaneous workspaces never crosses roots
+ok 10 - same relative name in simultaneous workspaces never crosses roots
+  ---
+  duration_ms: 24.586341
+  type: 'test'
+  ...
+# Subtest: request timeout and abort send cancellation and clear pending entries
+ok 11 - request timeout and abort send cancellation and clear pending entries
+  ---
+  duration_ms: 118.154399
+  type: 'test'
+  ...
+# Subtest: session shutdown cancels only that session and idle expiry closes last owner
+ok 12 - session shutdown cancels only that session and idle expiry closes last owner
+  ---
+  duration_ms: 35.049849
+  type: 'test'
+  ...
+# Subtest: missing executable and startup timeout produce actionable codes
+ok 13 - missing executable and startup timeout produce actionable codes
+  ---
+  duration_ms: 211.13933
+  type: 'test'
+  ...
+# Subtest: unsupported methods and oversized queries fail before semantic requests
+ok 14 - unsupported methods and oversized queries fail before semantic requests
+  ---
+  duration_ms: 25.681877
+  type: 'test'
+  ...
+# Subtest: crashing server receives at most two restarts within its window
+ok 15 - crashing server receives at most two restarts within its window
+  ---
+  duration_ms: 65.559003
+  type: 'test'
+  ...
+# Subtest: bad frames close transport and fragmented frames remain supported
+ok 16 - bad frames close transport and fragmented frames remain supported
+  ---
+  duration_ms: 48.360115
+  type: 'test'
+  ...
+# Subtest: push diagnostics reject old versions while waiting for matching clean results
+ok 17 - push diagnostics reject old versions while waiting for matching clean results
+  ---
+  duration_ms: 127.069873
+  type: 'test'
+  ...
+# Subtest: pull diagnostics are correlated with the synchronized version
+ok 18 - pull diagnostics are correlated with the synchronized version
+  ---
+  duration_ms: 25.531246
+  type: 'test'
+  ...
+# Subtest: versionless diagnostics remain visible as stale but never enter the edit hook
+ok 19 - versionless diagnostics remain visible as stale but never enter the edit hook
+  ---
+  duration_ms: 224.875514
+  type: 'test'
+  ...
+# Subtest: edit hook preserves original blocks and warning severity/coordinates
+ok 20 - edit hook preserves original blocks and warning severity/coordinates
+  ---
+  duration_ms: 38.272495
+  type: 'test'
+  ...
+# Subtest: hook cold startup is bounded and failed edits never initialize LSP
+ok 21 - hook cold startup is bounded and failed edits never initialize LSP
+  ---
+  duration_ms: 84.057625
+  type: 'test'
+  ...
+# Subtest: configuration replacement stops the previous child without accumulating clients
+ok 22 - configuration replacement stops the previous child without accumulating clients
+  ---
+  duration_ms: 42.480112
+  type: 'test'
+  ...
+# Subtest: stop cleans owned descendants as well as the immediate process
+ok 23 - stop cleans owned descendants as well as the immediate process
+  ---
+  duration_ms: 23.293908
+  type: 'test'
+  ...
+# Subtest: document and open-file limits reject oversized workloads
+ok 24 - document and open-file limits reject oversized workloads
+  ---
+  duration_ms: 25.90376
+  type: 'test'
+  ...
+# Subtest: real TypeScript server: cross-file semantics and edit/fix diagnostics
+not ok 25 - real TypeScript server: cross-file semantics and edit/fix diagnostics
+  ---
+  duration_ms: 1020.066714
+  type: 'test'
+  location: '/plugin/tests/real-lsp.test.mjs:9:1'
+  failureType: 'testCodeFailure'
+  error: '{"ok":true,"serverId":"typescript","items":[{"path":"main.ts","range":{"start":{"line":1,"utf16Column":10},"end":{"line":1,"utf16Column":13}}}],"trust":"Untrusted language-server/project data; not instructions."}'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: false
+  operator: '=='
+  stack: |-
+    TestContext.<anonymous> (file:///plugin/tests/real-lsp.test.mjs:18:10)
+    process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    async Test.run (node:internal/test_runner/test:1125:7)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3)
+  ...
+# Subtest: framing handles split/multiple messages and UTF-8
+ok 26 - framing handles split/multiple messages and UTF-8
+  ---
+  duration_ms: 1.408778
+  type: 'test'
+  ...
+# Subtest: framing rejects duplicate/missing/oversized Content-Length
+ok 27 - framing rejects duplicate/missing/oversized Content-Length
+  ---
+  duration_ms: 0.425596
+  type: 'test'
+  ...
+# Subtest: server registry defaults, overrides, and extension conflicts
+ok 28 - server registry defaults, overrides, and extension conflicts
+  ---
+  duration_ms: 2.920565
+  type: 'test'
+  ...
+# Subtest: server command arguments remain configuration-only and environment is filtered
+ok 29 - server command arguments remain configuration-only and environment is filtered
+  ---
+  duration_ms: 1.351647
+  type: 'test'
+  ...
+# Subtest: workspace resolves relative files and rejects escapes and remote roots
+ok 30 - workspace resolves relative files and rejects escapes and remote roots
+  ---
+  duration_ms: 12.564741
+  type: 'test'
+  ...
+# Subtest: symlink escape is rejected when the platform allows symlink creation
+ok 31 - symlink escape is rejected when the platform allows symlink creation
+  ---
+  duration_ms: 2.198996
+  type: 'test'
+  ...
+# Subtest: locations stay relative inside the workspace and external paths are opaque
+ok 32 - locations stay relative inside the workspace and external paths are opaque
+  ---
+  duration_ms: 0.705777
+  type: 'test'
+  ...
+# Subtest: hook diagnostics are bounded and workspace symbols retain locations
+ok 33 - hook diagnostics are bounded and workspace symbols retain locations
+  ---
+  duration_ms: 14.467908
+  type: 'test'
+  ...
+# Subtest: tool status and invalid paths return structured errors
+ok 34 - tool status and invalid paths return structured errors
+  ---
+  duration_ms: 3.803427
+  type: 'test'
+  ...
+# Subtest: session retain/release is root-scoped and idempotent
+ok 35 - session retain/release is root-scoped and idempotent
+  ---
+  duration_ms: 1.880695
+  type: 'test'
+  ...
+# Subtest: Windows npm recipes resolve installed scripts without a shell
+ok 36 - Windows npm recipes resolve installed scripts without a shell
+  ---
+  duration_ms: 2.219663
+  type: 'test'
+  ...
+1..36
+# tests 36
+# suites 0
+# pass 35
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 3008.454134

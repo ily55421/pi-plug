@@ -1,0 +1,8 @@
+coldHover: n=5 p50=721.47ms p95=752.94ms
+warmHover: n=100 p50=1.94ms p95=2.41ms
+warmDefinition: n=50 p50=1.76ms p95=4.52ms
+warmReferences: n=30 p50=2.51ms p95=4.05ms
+warmDocumentSymbols: n=30 p50=1.12ms p95=1.86ms
+editToDiagnostics: n=20 p50=5.96ms p95=9.37ms
+editHook: n=20 p50=4.89ms p95=6.85ms
+Benchmark written: /out/benchmark.json

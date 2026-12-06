@@ -1,0 +1,12 @@
+{
+  "node": {
+    "package": "node-linux-x64@24.14.0",
+    "file": "node-linux-x64-24.14.0.tgz",
+    "integrity": "sha512-BW+LjMox8A7Dh632x6aMw793/davUra1+JatUmW9abd62tlpzpTQGVL2ZqTRC2WNjnGyh91eWxZOpZOy4AK7KA=="
+  },
+  "npm": {
+    "package": "npm@11.9.0",
+    "file": "npm-11.9.0.tgz",
+    "integrity": "sha512-BBZoU926FCypj4b7V7ElinxsWcy4Kss88UG3ejFYmKyq7Uc5XnT34Me2nEhgCOaL5qY4HvGu5aI92C4OYd7NaA=="
+  }
+}

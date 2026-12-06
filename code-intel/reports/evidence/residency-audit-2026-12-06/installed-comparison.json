@@ -1,0 +1,31 @@
+{
+  "installedRoot": "C:\\Users\\dds\\.pi-desktop\\plugins\\installed\\local.code-intel",
+  "exists": true,
+  "files": [
+    {
+      "name": "config.mjs",
+      "sha256": "757ccd37ad846b6a630fd9a980eba504b87c499d8f6f39b035e1c0f8b3905d36",
+      "matchesBefore": true,
+      "matchesAfter": false
+    },
+    {
+      "name": "lsp-manager.mjs",
+      "sha256": "e2bfa30c6b1d98ce1566c7e8e7ef385538a0731a24930dd439ff7673f5af51d0",
+      "matchesBefore": true,
+      "matchesAfter": false
+    },
+    {
+      "name": "lsp-client.mjs",
+      "sha256": "189c5b1590f6b6a788d782d926993c817545b7100ab8623d94170621e64a4b15",
+      "matchesBefore": true,
+      "matchesAfter": true
+    },
+    {
+      "name": "index.mjs",
+      "sha256": "1d1a1b6f6949494f5a977f4f70c3181597f0df9c4bf5410445db9ac005474f14",
+      "matchesBefore": true,
+      "matchesAfter": true
+    }
+  ],
+  "version": "0.2.0"
+}

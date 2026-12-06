@@ -1,0 +1,38 @@
+{
+  "imageId": "sha256:2677f399bbf0749bb84b9bfae6eee0b2be427a5e8b5cfdd9eceb045a3236ef0f",
+  "imageTag": "local/code-intel-e2e:0.1.0",
+  "imageCreated": "2026-12-05T13:20:54.392071001Z",
+  "dockerClient": "29.9.2",
+  "dockerServer": "29.9.2",
+  "hostRevision": "516814bf519994b2677bc2addbdd9fb93fa51e18",
+  "limits": {
+    "cpus": 2,
+    "memoryBytes": 1073741824,
+    "pids": 256,
+    "network": "none",
+    "readOnly": true,
+    "uid": 1000
+  },
+  "command": [
+    "docker",
+    "run",
+    "--rm",
+    "--init",
+    "--network=none",
+    "--read-only",
+    "--cap-drop=ALL",
+    "--security-opt=no-new-privileges",
+    "--pids-limit=256",
+    "--cpus=2",
+    "--memory=1g",
+    "--user=1000:1000",
+    "--tmpfs",
+    "/work:rw,exec,nosuid,size=512m,uid=1000,gid=1000",
+    "--mount",
+    "type=bind,source=C:\\Users\\dds\\.pi-desktop\\scratch\\b302752e-f1c9-4ba3-be25-f116fb268b11\\code-intel-test-2026-12-05T13-20-41-845Z,target=/out",
+    "local/code-intel-e2e:0.1.0",
+    "node",
+    "scripts/container-entry.mjs",
+    "test"
+  ]
+}

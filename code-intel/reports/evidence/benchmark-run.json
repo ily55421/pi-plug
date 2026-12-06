@@ -1,0 +1,13 @@
+{
+  "startedAt": "2026-12-05T13:21:00.173Z",
+  "endedAt": "2026-12-05T13:21:06.700Z",
+  "mode": "benchmark",
+  "exitCode": 0,
+  "node": "v24.14.0",
+  "platform": "linux",
+  "architecture": "x64",
+  "args": [
+    "scripts/benchmark.mjs",
+    "/out/benchmark.json"
+  ]
+}

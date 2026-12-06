@@ -1,0 +1,46 @@
+[
+  {
+    "name": "config.mjs",
+    "matchesAudit": true
+  },
+  {
+    "name": "diagnostics.mjs",
+    "matchesAudit": true
+  },
+  {
+    "name": "errors.mjs",
+    "matchesAudit": true
+  },
+  {
+    "name": "index.mjs",
+    "matchesAudit": true
+  },
+  {
+    "name": "jsonrpc.mjs",
+    "matchesAudit": true
+  },
+  {
+    "name": "lsp-client.mjs",
+    "matchesAudit": true
+  },
+  {
+    "name": "lsp-manager.mjs",
+    "matchesAudit": true
+  },
+  {
+    "name": "process-tree.mjs",
+    "matchesAudit": true
+  },
+  {
+    "name": "server-command.mjs",
+    "matchesAudit": true
+  },
+  {
+    "name": "tool.mjs",
+    "matchesAudit": true
+  },
+  {
+    "name": "workspace.mjs",
+    "matchesAudit": true
+  }
+]

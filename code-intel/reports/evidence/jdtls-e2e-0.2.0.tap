@@ -1,0 +1,22 @@
+TAP version 13
+# Subtest: real jdtls: definition plus versionless diagnostics reach the edit hook
+ok 1 - real jdtls: definition plus versionless diagnostics reach the edit hook
+  ---
+  duration_ms: 5765.9953
+  type: 'test'
+  ...
+# Subtest: real jdtls: per-workspace data directories let two projects run side by side
+ok 2 - real jdtls: per-workspace data directories let two projects run side by side
+  ---
+  duration_ms: 5588.9463
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 11455.1431

@@ -1,0 +1,47 @@
+[
+  {
+    "scenario": "关闭会话时两台服务器仍在共享初始化，启动完成后观察空闲数量",
+    "variant": "before",
+    "idleShutdownMs": 300000,
+    "maximum": null,
+    "retainedSessions": 0,
+    "retainedRoots": 0,
+    "workspacesAfterStartup": 0,
+    "states": [],
+    "queryCodes": [
+      "TOOL_ABORTED",
+      "TOOL_ABORTED"
+    ],
+    "pendingRequests": [
+      0,
+      0
+    ],
+    "timers": 0,
+    "cleanedWorkspaces": 0,
+    "liveClientPidsAfterCloseAll": []
+  },
+  {
+    "scenario": "关闭会话时两台服务器仍在共享初始化，启动完成后观察空闲数量",
+    "variant": "after",
+    "idleShutdownMs": 600000,
+    "maximum": 1,
+    "retainedSessions": 0,
+    "retainedRoots": 0,
+    "workspacesAfterStartup": 2,
+    "states": [
+      "ready",
+      "ready"
+    ],
+    "queryCodes": [
+      "TOOL_ABORTED",
+      "TOOL_ABORTED"
+    ],
+    "pendingRequests": [
+      0,
+      0
+    ],
+    "timers": 2,
+    "cleanedWorkspaces": 0,
+    "liveClientPidsAfterCloseAll": []
+  }
+]

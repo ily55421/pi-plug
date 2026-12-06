@@ -1,0 +1,19 @@
+{
+  "name": "local-code-intel",
+  "version": "0.2.1",
+  "private": true,
+  "type": "module",
+  "description": "PI-Desktop 0.24 Trusted Extension for LSP navigation and diagnostics",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "test:unit": "node --test --test-concurrency=1 tests/unit.test.mjs",
+    "test:integration": "node --test --test-concurrency=1 tests/integration.test.mjs",
+    "test:extension": "node --test --test-concurrency=1 tests/extension.test.mjs",
+    "test:host": "node --test --test-concurrency=1 tests/host-loader.test.mjs",
+    "check": "node scripts/check.mjs",
+    "test:container": "node scripts/run-container.mjs test",
+    "benchmark:container": "node scripts/run-container.mjs benchmark --reuse-image"
+  },
+  "engines": { "node": ">=20" },
+  "license": "MIT"
+}

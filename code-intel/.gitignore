@@ -1,0 +1,6 @@
+dist/
+node_modules/
+Temp/
+*.log
+.DS_Store
+reports/evidence/**/*.zip

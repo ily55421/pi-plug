@@ -1,0 +1,54 @@
+{
+  "recordedAt": "2026-12-06T09:26:36.396Z",
+  "pluginRoot": "E:\\code\\ai-platform-amd64\\pi-plug\\code-intel",
+  "auditRoot": "C:\\Users\\dds\\.pi-desktop\\scratch\\ac0a3119-2faa-460e-9ace-30c5fcc8f570\\lsp-residency-audit",
+  "node": "v24.22.1",
+  "executable": "C:\\Users\\dds\\AppData\\Local\\Author Software\\nvm\\installs\\v24.22.1\\node.exe",
+  "platform": "win32",
+  "arch": "x64",
+  "cpu": "Intel(R) Core(TM) i9-14900HX",
+  "logicalCpus": 32,
+  "ramBytes": 51304587264,
+  "toolchains": {
+    "typescript": {
+      "entry": "C:\\Users\\dds\\.pi-desktop\\toolchains\\code-intel\\node\\node_modules\\typescript-language-server\\lib\\cli.mjs",
+      "package": "typescript-language-server",
+      "version": "5.1.3"
+    },
+    "pyright": {
+      "entry": "C:\\Users\\dds\\.pi-desktop\\toolchains\\code-intel\\node\\node_modules\\pyright\\langserver.index.js",
+      "package": "pyright",
+      "version": "1.1.408"
+    }
+  },
+  "typescriptVersion": "5.7.3",
+  "baselineMethod": "从本次修改后的快照中定向还原上轮修改前源码；非 git commit 基线；其他扩展模块哈希相同",
+  "hashes": {
+    "before": {
+      "config.mjs": "757ccd37ad846b6a630fd9a980eba504b87c499d8f6f39b035e1c0f8b3905d36",
+      "diagnostics.mjs": "78097edf6b346249a479fa4b650dea3325b73b098c27311799acf8d45d3c057d",
+      "errors.mjs": "71867c75f22dec9e2ebf8253264d712ee569997cae526609937d10cabdae59a5",
+      "index.mjs": "1d1a1b6f6949494f5a977f4f70c3181597f0df9c4bf5410445db9ac005474f14",
+      "jsonrpc.mjs": "6f0a4acad57b493a4d72033c7044294e523ef082c200552e61062f7b062597e2",
+      "lsp-client.mjs": "189c5b1590f6b6a788d782d926993c817545b7100ab8623d94170621e64a4b15",
+      "lsp-manager.mjs": "e2bfa30c6b1d98ce1566c7e8e7ef385538a0731a24930dd439ff7673f5af51d0",
+      "process-tree.mjs": "2a5d5870e595e2abc3cff8bb61bdaaa20321eb471ab2d074019a7778e01dccdb",
+      "server-command.mjs": "cf7ebca881f752287958e01c4f22592879a5c4990fac61353e93b9b772d22fcf",
+      "tool.mjs": "e8311c83220451c7d13386ac12370914bb2b9a21f67a6be9cb8e27228cf34e00",
+      "workspace.mjs": "82536c42933585b84d68c9717f9b12881068e202abb051c7fe73d656687dc345"
+    },
+    "after": {
+      "config.mjs": "aae82a4b521d05800a97452bbfccc3f00745a64e25a0001ff820e36805813e53",
+      "diagnostics.mjs": "78097edf6b346249a479fa4b650dea3325b73b098c27311799acf8d45d3c057d",
+      "errors.mjs": "71867c75f22dec9e2ebf8253264d712ee569997cae526609937d10cabdae59a5",
+      "index.mjs": "1d1a1b6f6949494f5a977f4f70c3181597f0df9c4bf5410445db9ac005474f14",
+      "jsonrpc.mjs": "6f0a4acad57b493a4d72033c7044294e523ef082c200552e61062f7b062597e2",
+      "lsp-client.mjs": "189c5b1590f6b6a788d782d926993c817545b7100ab8623d94170621e64a4b15",
+      "lsp-manager.mjs": "9a38f077bde26586982758fe6a41c7afd241f2d196249f9c5b0a95908930ab71",
+      "process-tree.mjs": "2a5d5870e595e2abc3cff8bb61bdaaa20321eb471ab2d074019a7778e01dccdb",
+      "server-command.mjs": "cf7ebca881f752287958e01c4f22592879a5c4990fac61353e93b9b772d22fcf",
+      "tool.mjs": "e8311c83220451c7d13386ac12370914bb2b9a21f67a6be9cb8e27228cf34e00",
+      "workspace.mjs": "82536c42933585b84d68c9717f9b12881068e202abb051c7fe73d656687dc345"
+    }
+  }
+}

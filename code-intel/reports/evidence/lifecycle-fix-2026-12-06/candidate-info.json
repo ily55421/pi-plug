@@ -1,0 +1,8 @@
+{
+  "candidateRoot": "C:\\Users\\dds\\.pi-desktop\\scratch\\ac0a3119-2faa-460e-9ace-30c5fcc8f570\\lsp-lifecycle-fix\\candidate",
+  "workspaceManager": "E:\\code\\ai-platform-amd64\\pi-plug\\code-intel\\extension\\lsp-manager.mjs",
+  "workspaceManagerSha256": "7cf23bbb0df7a130ab074451d983882cb609a8d535a75ad98a0cc9fa37c41eae",
+  "candidateManagerSha256": "523b489a78b3d969c04094fc15e0c7e997b9dfda46ae312f5d754a0d27a516a3",
+  "appliedToWorkspace": false,
+  "reason": "工作区 manager 三次旧 tag 编辑被拒绝后按开发者规则停写；候选仅供隔离验证与后续应用。"
+}

@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "id": "local.code-intel",
+  "name": "Code Intelligence",
+  "version": "0.2.1",
+  "description": "Session-scoped LSP navigation and diagnostics for PI-Desktop 0.24. Starts only user-configured local language servers; no downloads, shell command construction, or native IDE UI.",
+  "i18n": {
+    "zh-CN": {
+      "name": "代码智能（LSP）",
+      "description": "为 PI-Desktop 0.24 提供按会话工作区隔离的 LSP 导航和诊断。仅启动用户配置的本地语言服务器，不下载、不拼接 Shell、不实现原生 IDE 界面。",
+      "safetyNotes": "本插件使用高风险 agent.extension 权限，在 Agent sidecar 中执行受信任代码：读取当前会话工作区文件、启动并管理用户配置的语言服务器子进程。它不提供操作系统沙箱。请只安装可信源码和可信 Language Server；Agent 不能通过工具参数更改命令、root 或环境变量。语言服务器输出作为不可信数据，最多限量回流。"
+    },
+    "en": {
+      "name": "Code Intelligence",
+      "description": "Session-scoped LSP navigation and diagnostics for PI-Desktop 0.24. Starts only user-configured local language servers; no downloads, shell command construction, or native IDE UI.",
+      "safetyNotes": "The high-risk agent.extension grant runs trusted code in the Agent sidecar: it reads files under the calling session's workspace and manages user-configured language-server child processes. It is not an operating-system sandbox. Install only trusted source and language servers. Tool arguments cannot change commands, roots, or environment. Server output is untrusted and bounded."
+    }
+  },
+  "author": "local",
+  "license": "MIT",
+  "categories": ["developer-tools"],
+  "main": "main.js",
+  "contributes": {
+    "agentExtensions": ["extension/index.mjs"],
+    "skills": ["extension/skills/lsp-workflow.md"],
+    "settings": [
+      {
+        "key": "serversJson",
+        "title": "Custom language-server JSON",
+        "description": "Optional JSON object: {\"servers\":[...]}; entries with the same id replace built-in TypeScript, Pyright, or gopls recipes. The Agent cannot change this setting.",
+        "type": "string",
+        "default": "{}",
+        "scope": "plugin"
+      },
+      {
+        "key": "diagnosticsAfterEdit",
+        "title": "Diagnostics after Agent Edit/Write",
+        "description": "After a successful Edit or Write, append bounded fresh language-server errors and warnings without changing the original edit result.",
+        "type": "boolean",
+        "default": true,
+        "scope": "plugin"
+      },
+      {
+        "key": "diagnosticsWaitMs",
+        "title": "Fresh diagnostics wait (ms)",
+        "description": "Maximum wait for diagnostics after an edit (0-5000). This is deliberately shorter than the host's 30-second hook budget.",
+        "type": "number",
+        "default": 1500,
+        "minimum": 0,
+        "maximum": 5000,
+        "scope": "plugin"
+      }
+    ]
+  },
+  "permissions": ["agent.extension", "agent.prompt.inject"],
+  "engines": { "piDesktop": ">=0.24.0" },
+  "activationEvents": ["onStartup"]
+}
