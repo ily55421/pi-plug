@@ -19,14 +19,13 @@
  * 因此可以在 Node 里用内存文件系统完整单测。
  */
 
-/** 宿主认可的指令文件名，优先级从高到低（见 project-instructions.ts:5-10）。 */
 /** 宿主认可的指令文件名，优先级从高到低（与 project-instructions.ts 的 INSTRUCTION_FILE_NAMES 一致）。 */
 const INSTRUCTION_NAMES = ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"];
 
 /** 单条洞见的长度上限：opencode 的约定是 1-3 行，这里按字符给硬上限。 */
 const MAX_INSIGHT_CHARS = 600;
 
-/** 单个 AGENTS.md 的体积上限，与宿主的 MAX_INSTRUCTION_BYTES 对齐。 */
+/** 宿主完整指令链总上限，同时限制单个指令文件的最大体积。 */
 const MAX_FILE_BYTES = 32 * 1024;
 
 /** 判断「像会话细节」而非「像工程洞见」的特征。 */
@@ -50,7 +49,7 @@ const OBVIOUS_PATTERNS = [
  * 为前缀通过 isWithin 检查，等于允许写到工作区外。所以这里必须做段级消解。
  * 消解后仍保留越界痕迹（`..` 无法消掉时保留在路径里），交给 isWithin 拒绝。
  *
- * 不改大小写 —— caller 需要自己决定大小写敏感性。
+ * Windows 盘符路径比较不区分大小写；POSIX 路径保留大小写语义。
  */
 function normalizePath(input) {
   const raw = String(input ?? "").replace(/\\/g, "/");
@@ -74,18 +73,36 @@ function normalizePath(input) {
   const joined = out.join("/");
   if (!prefix) return joined;
   if (prefix === "/") return joined ? "/" + joined : "/";
-  return joined ? prefix + "/" + joined : prefix;
+  return joined ? prefix + "/" + joined : `${prefix}/`;
+}
+
+function comparablePath(path) {
+  const normalized = normalizePath(path);
+  return /^[A-Za-z]:\//.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+
+function samePath(left, right) {
+  return comparablePath(left) === comparablePath(right);
+}
+
+function relativePath(root, candidate) {
+  const normalizedRoot = normalizePath(root);
+  const normalizedCandidate = normalizePath(candidate);
+  if (samePath(normalizedRoot, normalizedCandidate)) return ".";
+  const prefix = normalizedRoot.endsWith("/") ? normalizedRoot : `${normalizedRoot}/`;
+  return normalizedCandidate.slice(prefix.length);
 }
 
 /**
  * 路径是否在根目录之内（含根本身）。用分段比较，避免 `/a/bc` 被 `/a/b` 误判为子路径。
  */
 function isWithin(root, candidate) {
-  const r = normalizePath(root);
-  const c = normalizePath(candidate);
+  const r = comparablePath(root);
+  const c = comparablePath(candidate);
   if (!r) return false;
   if (r === c) return true;
-  return c.startsWith(`${r}/`);
+  const prefix = r.endsWith("/") ? r : `${r}/`;
+  return c.startsWith(prefix);
 }
 
 /**
@@ -119,7 +136,7 @@ function recommendScope(input) {
     ok: true,
     /// 建议写入的目录（相对 workspace 的形式便于阅读，绝对形式便于写入）
     directory: target,
-    relative: target === root ? "." : normalizePath(target).slice(root.length + 1),
+    relative: relativePath(root, target),
     /// 具体文件名：优先沿用已有文件，否则用 AGENTS.md
     fileName: "AGENTS.md",
   };
@@ -128,14 +145,44 @@ function recommendScope(input) {
 /**
  * 取目录部分。
  *   "E:/proj/a.ts"      -> "E:/proj"
- *   "E:/a.ts"           -> "E:"       （盘符也是合法父目录）
+ *   "E:/a.ts"           -> "E:/"    （盘符根也是合法父目录）
  *   "src/a.ts"          -> "src"
- *   "a.ts"              -> ""         （无父目录信息，caller 用 root 兜底）
+ *   "a.ts"              -> ""       （无父目录信息，caller 用 root 兜底）
  */
 function dirOf(filePath) {
   const normalized = normalizePath(filePath);
   const slash = normalized.lastIndexOf("/");
+  if (slash === 2 && /^[A-Za-z]:\//.test(normalized)) return normalized.slice(0, 3);
   return slash > 0 ? normalized.slice(0, slash) : "";
+}
+
+/** 规范化一个 Markdown 列表条目，供完整条目去重。 */
+function collapseWhitespace(value) {
+  return String(value ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** 提取文件中的完整无序列表项，包含本插件写入的缩进续行。 */
+function existingBulletItems(text) {
+  const items = [];
+  let current = null;
+  for (const line of text.split(/\r?\n/)) {
+    const bullet = /^\s*-\s+(.*)$/.exec(line);
+    if (bullet) {
+      if (current) items.push(current.join("\n"));
+      current = [bullet[1]];
+      continue;
+    }
+    if (current && /^\s{2,}(?:\S|$)/.test(line)) {
+      current.push(line.trim());
+      continue;
+    }
+    if (current) {
+      items.push(current.join("\n"));
+      current = null;
+    }
+  }
+  if (current) items.push(current.join("\n"));
+  return items;
 }
 
 /**
@@ -195,21 +242,16 @@ function validateInsight(raw) {
  *
  * @returns {{ok: boolean, content?: string, duplicate?: boolean, reason?: string, added: boolean}}
  */
-function mergeInsight(existingContent, insight) {
+function mergeInsight(existingContent, insight, maxAllowedBytes = MAX_FILE_BYTES) {
   const text = typeof existingContent === "string" ? existingContent : "";
   const bare = String(insight ?? "").trim();
 
   // bullet：多行洞见的续行缩进 2 空格，保持 Markdown 列表项不被拆断。
   const bullet = `- ${bare.split("\n").join("\n  ")}`;
 
-  // 重复检测，两层：
-  //   1. 逐行比对（单行洞见的精确路径）；
-  //   2. 整条规范化（collapse 全部空白）后做 includes —— bare 含 \n 时
-  //      永远匹配不到任何单行元素，没有这一层多行洞见每次都能再写一遍。
-  // 规范化粒度放宽到「已有文本完全覆盖这条」就不写：宁可不重复，也不错写。
-  const collapse = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
-  const existingLines = text.split(/\r?\n/).map((line) => line.trim().replace(/^-\s*/, ""));
-  if (existingLines.includes(bare) || collapse(existingLines.join(" ")).includes(collapse(bare))) {
+  // 只按完整列表项比较；整份文件的子串匹配会把更长的规则误判为重复。
+  const normalizedInsight = collapseWhitespace(bare);
+  if (existingBulletItems(text).some((item) => collapseWhitespace(item) === normalizedInsight)) {
     return { ok: true, duplicate: true, added: false, content: text };
   }
 
@@ -252,11 +294,12 @@ function mergeInsight(existingContent, insight) {
 
   const content = next.join(newline);
   const bytes = Buffer.byteLength(content, "utf8");
-  if (bytes > MAX_FILE_BYTES) {
+  const limit = Math.max(0, Math.min(MAX_FILE_BYTES, Number.isFinite(maxAllowedBytes) ? maxAllowedBytes : MAX_FILE_BYTES));
+  if (bytes > limit) {
     return {
       ok: false,
       added: false,
-      reason: `result would be ${bytes} bytes, over the ${MAX_FILE_BYTES} byte limit; AGENTS.md is injected into every session, so it must stay small`,
+      reason: `result would be ${bytes} bytes, over the ${limit} byte available instruction limit; AGENTS.md must fit the remaining host prompt budget`,
     };
   }
 
@@ -269,16 +312,20 @@ function mergeInsight(existingContent, insight) {
 function summarizeFile(content) {
   const text = typeof content === "string" ? content : "";
   const bytes = Buffer.byteLength(text, "utf8");
-  const lines = text === "" ? 0 : text.split(/\r?\n/).length;
-  const learnedIndex = text.split(/\r?\n/).findIndex((line) => /^##\s+learned\s*$/i.test(line.trim()));
-  const learnedItems = learnedIndex === -1
-    ? 0
-    : text.split(/\r?\n/).slice(learnedIndex + 1).filter((line) => /^-\s+/.test(line.trim())).length;
+  const lines = text === "" ? [] : text.split(/\r?\n/);
+  const learnedIndex = lines.findIndex((line) => /^##\s+learned\s*$/i.test(line.trim()));
+  let learnedItems = 0;
+  if (learnedIndex !== -1) {
+    for (let i = learnedIndex + 1; i < lines.length; i += 1) {
+      if (/^##\s+\S/.test(lines[i].trim())) break;
+      if (/^-\s+/.test(lines[i].trim())) learnedItems += 1;
+    }
+  }
   return {
     bytes,
-    lines,
+    lines: lines.length,
     learnedItems,
-    /// 0-100，占宿主 32 KiB 上限的比例
+    /// 0-100，占宿主单条指令文件 32 KiB 上限的比例
     budgetPercent: Math.round((bytes / MAX_FILE_BYTES) * 1000) / 10,
   };
 }

@@ -12,9 +12,9 @@
  *
  * 安全：
  *   - 作用域必须在 workspace 内（core.recommendScope 做段级路径消解）；
- *   - 只写 AGENTS.md 系列文件名，绝不写其他路径；
+ *   - 只写宿主认可的四种指令文件；
  *   - 拒绝会话细节、显然事实、超长洞见；
- *   - 超过 32 KiB 直接拒绝，不静默截断别人的内容。
+ *   - 不超过单文件上限，也不超过当前目标路径在宿主指令链中的剩余预算。
  *
  * 权限：只有 `agent.extension`。
  *
@@ -24,20 +24,25 @@
  * 真正的保护来自本文件与 core.mjs 里的路径消解、文件名白名单、体积上限与内容校验。
  */
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
   INSTRUCTION_NAMES,
+  MAX_FILE_BYTES,
   mergeInsight,
   recommendScope,
   summarizeFile,
   validateInsight,
 } from "./core.mjs";
-import { readPluginSettings } from "./settings.mjs";
+import { pluginDataDir, readPluginSettings } from "./settings.mjs";
 
 /** 兜底键。 */
 const FALLBACK = "__fallback__";
+const GLOBAL_INSTRUCTION_PATH = join(homedir(), ".pi", "agent", "AGENTS.md");
+const LOCK_STALE_MS = 60_000;
 
 /** 每次会话的写入计数，供状态排查。 */
 const writes = new Map();
@@ -90,29 +95,33 @@ function isWriteEnabled() {
  * canonicalFile/canonicalRoot），写侧对齐它：
  *   1. 目标目录 realpath 后必须仍在 workspace realpath 之内；
  *   2. 目标文件若已存在，其 realpath 必须等于 realpath(目录)/文件名 ——
- *      不是的话说明这个指令文件是个链往外部的符号链接，拒绝写入。
+ *      不是的话说明目标并非该目录下的普通文件，拒绝替换。
  *
- * Windows 上 realpath 的大小写可能与传入 root 不同，所以比较大小写不敏感。
+ * 平台路径比较由 node:path.relative 按 Windows/POSIX 规则处理。
  * @returns {{ok: boolean, reason?: string}}
  */
+function isFilesystemPathWithin(root, candidate) {
+  const relativePath = relative(resolve(root), resolve(candidate));
+  return relativePath === "" || (!isAbsolute(relativePath) && relativePath !== ".." && !relativePath.startsWith(`..${sep}`));
+}
+
+function sameFilesystemPath(left, right) {
+  return relative(resolve(left), resolve(right)) === "";
+}
+
+/** 写入前确认目录与已有目标文件均未通过符号链接离开 workspace。 */
 function verifyRealScope(root, targetPath) {
   try {
-    const realRoot = realpathSync(root).replace(/[\\/]+$/, "");
+    const realRoot = realpathSync(root);
     const realDir = realpathSync(dirname(targetPath));
-    const rootLower = realRoot.toLowerCase();
-    const dirLower = realDir.toLowerCase();
-    const sameRoot =
-      dirLower === rootLower ||
-      dirLower.startsWith(`${rootLower}\\`) ||
-      dirLower.startsWith(`${rootLower}/`);
-    if (!sameRoot) {
+    if (!isFilesystemPathWithin(realRoot, realDir)) {
       return { ok: false, reason: "target directory resolves outside the workspace via symlinks" };
     }
     if (existsSync(targetPath)) {
       const realFile = realpathSync(targetPath);
       const expected = join(realDir, basename(targetPath));
-      if (realFile.toLowerCase() !== expected.toLowerCase()) {
-        return { ok: false, reason: "instruction file is a symlink pointing outside the workspace" };
+      if (!sameFilesystemPath(realFile, expected)) {
+        return { ok: false, reason: "instruction file resolves to another path; refusing to replace it" };
       }
     }
     return { ok: true };
@@ -121,30 +130,309 @@ function verifyRealScope(root, targetPath) {
   }
 }
 
-/**
- * 找该目录下已存在的指令文件；没有就返回首选名 AGENTS.md。
- * 与宿主 project-instructions.ts 的优先级一致（override 优先）。
- */
-function resolveInstructionFile(directory) {
+/** 逐层创建目录；每一步 realpath 校验后才继续，避免在外部链接目标下建子目录。 */
+function ensureDirectoryWithin(root, targetDirectory) {
+  try {
+    const rootPath = resolve(root);
+    const targetPath = resolve(targetDirectory);
+    if (!isFilesystemPathWithin(rootPath, targetPath)) {
+      return { ok: false, reason: "target directory is outside the workspace" };
+    }
+    const realRoot = realpathSync(rootPath);
+    let current = rootPath;
+    const rest = relative(rootPath, targetPath);
+    for (const segment of rest.split(sep).filter(Boolean)) {
+      current = join(current, segment);
+      try {
+        mkdirSync(current);
+      } catch (error) {
+        if (error?.code !== "EEXIST") throw error;
+      }
+      if (!statSync(current).isDirectory()) {
+        return { ok: false, reason: "target path contains a non-directory component" };
+      }
+      const realCurrent = realpathSync(current);
+      if (!isFilesystemPathWithin(realRoot, realCurrent)) {
+        return { ok: false, reason: "target directory resolves outside the workspace via symlinks" };
+      }
+    }
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, reason: `cannot create target directory: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+/** 找到宿主在该目录实际会加载的非空指令文件；无文件时返回默认写入路径。 */
+function resolveInstructionFile(directory, root) {
+  let firstEmpty;
+  let firstReadError;
   for (const name of INSTRUCTION_NAMES) {
     const candidate = join(directory, name);
     try {
-      if (existsSync(candidate) && statSync(candidate).isFile()) return { path: candidate, name };
-    } catch {
-      // 继续找下一个候选名。
+      if (!existsSync(candidate) || !statSync(candidate).isFile()) continue;
+      if (root && !verifyRealScope(root, candidate).ok) continue;
+      const content = readFileSync(candidate, "utf8");
+      const entry = { path: candidate, name, content };
+      if (content.trim()) return entry;
+      firstEmpty ??= entry;
+    } catch (error) {
+      if (!firstReadError && existsSync(candidate)) firstReadError = { path: candidate, name, content: "", readError: error };
     }
   }
-  return { path: join(directory, "AGENTS.md"), name: "AGENTS.md" };
+  return firstEmpty ?? firstReadError ?? { path: join(directory, "AGENTS.md"), name: "AGENTS.md", content: "" };
+}
+
+function instructionDirectories(root, targetDirectory) {
+  const rootPath = resolve(root);
+  let current = resolve(targetDirectory);
+  if (!isFilesystemPathWithin(rootPath, current)) return null;
+  const directories = [];
+  while (true) {
+    directories.unshift(current);
+    if (sameFilesystemPath(current, rootPath)) return directories;
+    const parent = dirname(current);
+    if (sameFilesystemPath(parent, current)) return null;
+    current = parent;
+  }
+}
+
+/** 按宿主的全局指令 + workspace 根到目标目录顺序计算剩余预算。 */
+function instructionChainBudget(root, targetDirectory, targetEntry) {
+  const directories = instructionDirectories(root, targetDirectory);
+  if (!directories) return { ok: false, reason: "target directory is outside the workspace" };
+
+  let remaining = MAX_FILE_BYTES;
+  let globalBytes = 0;
+  try {
+    const globalContent = readFileSync(GLOBAL_INSTRUCTION_PATH, "utf8").trim();
+    globalBytes = Buffer.byteLength(globalContent, "utf8");
+    remaining = Math.max(0, remaining - globalBytes);
+  } catch {
+    // 全局文件不存在或不可读时与宿主一致：按空文件继续。
+  }
+
+  let bytesBeforeTarget = null;
+  let inheritedProjectBytes = 0;
+  let targetLoadedBytes = 0;
+  const targetFileBytes = Buffer.byteLength(String(targetEntry?.content ?? "").trim(), "utf8");
+  for (const directory of directories) {
+    const isTarget = sameFilesystemPath(directory, targetDirectory);
+    if (isTarget) bytesBeforeTarget = MAX_FILE_BYTES - remaining;
+    const entry = isTarget ? targetEntry : resolveInstructionFile(directory, root);
+    const content = typeof entry?.content === "string" ? entry.content.trim() : "";
+    if (!content) continue;
+    const loadedBytes = Math.min(remaining, Buffer.byteLength(content, "utf8"));
+    remaining -= loadedBytes;
+    if (isTarget) targetLoadedBytes = loadedBytes;
+    else inheritedProjectBytes += loadedBytes;
+  }
+
+  if (bytesBeforeTarget === null) return { ok: false, reason: "target directory is outside the workspace" };
+  const targetAvailableBytes = Math.max(0, MAX_FILE_BYTES - bytesBeforeTarget);
+  return {
+    ok: true,
+    limitBytes: MAX_FILE_BYTES,
+    globalBytes,
+    inheritedProjectBytes,
+    bytesBeforeTarget,
+    targetAvailableBytes,
+    targetFileBytes,
+    targetLoadedBytes,
+    availableBytes: Math.max(0, targetAvailableBytes - targetFileBytes),
+    truncatedBytes: Math.max(0, targetFileBytes - targetAvailableBytes),
+  };
+}
+
+function writeLockPathFor(directory) {
+  const canonicalDirectory = realpathSync(directory);
+  const key = process.platform === "win32" ? canonicalDirectory.toLowerCase() : canonicalDirectory;
+  const digest = createHash("sha256").update(key).digest("hex");
+  return join(pluginDataDir(), "locks", `${digest}.lock`);
+}
+
+function staleLock(lockPath) {
+  try {
+    const firstStat = statSync(lockPath);
+    if (Date.now() - firstStat.mtimeMs < LOCK_STALE_MS) return false;
+    const first = JSON.parse(readFileSync(lockPath, "utf8"));
+    if (!Number.isSafeInteger(first.pid) || first.pid <= 0 || typeof first.token !== "string") return false;
+    try {
+      process.kill(first.pid, 0);
+      return false;
+    } catch (error) {
+      if (error?.code !== "ESRCH") return false;
+    }
+    const second = JSON.parse(readFileSync(lockPath, "utf8"));
+    const secondStat = statSync(lockPath);
+    if (first.token !== second.token || firstStat.mtimeMs !== secondStat.mtimeMs) return false;
+    rmSync(lockPath);
+    return true;
+  } catch (error) {
+    return error?.code === "ENOENT";
+  }
+}
+
+/** 用排他创建实现跨 sidecar 目录锁；锁冲突时快速返回，避免静默覆盖。 */
+function acquireWriteLock(directory) {
+  let lockPath;
+  try {
+    lockPath = writeLockPathFor(directory);
+    mkdirSync(dirname(lockPath), { recursive: true });
+  } catch (error) {
+    return { ok: false, reason: `cannot prepare write lock: ${error instanceof Error ? error.message : String(error)}` };
+  }
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let descriptor;
+    let created = false;
+    const token = randomUUID();
+    try {
+      descriptor = openSync(lockPath, "wx", 0o600);
+      created = true;
+      writeFileSync(descriptor, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }), "utf8");
+      closeSync(descriptor);
+      return { ok: true, path: lockPath, token };
+    } catch (error) {
+      if (descriptor !== undefined) {
+        try { closeSync(descriptor); } catch {}
+      }
+      if (created) {
+        try { rmSync(lockPath, { force: true }); } catch {}
+      }
+      if (error?.code === "EEXIST") {
+        if (staleLock(lockPath)) continue;
+        return { ok: false, busy: true };
+      }
+      return { ok: false, reason: `cannot acquire write lock: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  }
+  return { ok: false, busy: true };
+}
+
+function releaseWriteLock(lock) {
+  if (!lock?.path || !lock?.token) return;
+  try {
+    const current = JSON.parse(readFileSync(lock.path, "utf8"));
+    if (current.token === lock.token) rmSync(lock.path);
+  } catch {
+    // 锁已被清理时无需额外处理。
+  }
+}
+
+/** 同目录临时文件 + rename，避免进程中断时把原指令文件截成半份。 */
+function writeFileAtomically(targetPath, content) {
+  const directory = realpathSync(dirname(targetPath));
+  const canonicalTarget = join(directory, basename(targetPath));
+  const temporaryPath = join(directory, `.${basename(targetPath)}.${process.pid}.${randomUUID()}.tmp`);
+  const mode = existsSync(canonicalTarget) ? statSync(canonicalTarget).mode & 0o777 : 0o666;
+  let descriptor;
+  try {
+    descriptor = openSync(temporaryPath, "wx", mode);
+    writeFileSync(descriptor, content, "utf8");
+    closeSync(descriptor);
+    descriptor = undefined;
+    renameSync(temporaryPath, canonicalTarget);
+  } finally {
+    if (descriptor !== undefined) {
+      try { closeSync(descriptor); } catch {}
+    }
+    rmSync(temporaryPath, { force: true });
+  }
 }
 
 /** 相对 workspace 的展示路径。 */
 function displayPath(absolutePath, root) {
-  const normalizedRoot = String(root).replace(/\\/g, "/").replace(/\/+$/, "");
+  let normalizedRoot = String(root).replace(/\\/g, "/").replace(/\/+$/, "");
   const normalizedPath = String(absolutePath).replace(/\\/g, "/");
-  if (normalizedPath === normalizedRoot) return ".";
-  return normalizedPath.startsWith(`${normalizedRoot}/`)
-    ? normalizedPath.slice(normalizedRoot.length + 1)
+  if (/^[A-Za-z]:$/.test(normalizedRoot)) normalizedRoot += "/";
+  const windowsPath = /^[A-Za-z]:\//.test(normalizedRoot) && /^[A-Za-z]:\//.test(normalizedPath);
+  const comparedRoot = windowsPath ? normalizedRoot.toLowerCase() : normalizedRoot;
+  const comparedPath = windowsPath ? normalizedPath.toLowerCase() : normalizedPath;
+  if (comparedPath === comparedRoot) return ".";
+  const prefix = comparedRoot.endsWith("/") ? comparedRoot : `${comparedRoot}/`;
+  return comparedPath.startsWith(prefix)
+    ? normalizedPath.slice(prefix.length)
     : normalizedPath;
+}
+
+function appendInsight(root, scope, insight, log) {
+  const reject = (reason) => {
+    log.rejected += 1;
+    log.last = { reason };
+    return failure(reason, log);
+  };
+  const duplicate = (target, existing, chainBudget) => {
+    log.duplicates += 1;
+    log.last = { file: displayPath(target.path, root), reason: "duplicate" };
+    const summary = summarizeFile(existing);
+    return {
+      content: [{ type: "text", text: `Already present in ${displayPath(target.path, root)}; nothing written. That file is ${summary.bytes} bytes (${summary.budgetPercent}% of the per-file cap); ${chainBudget.availableBytes} bytes remain in the instruction chain.` }],
+      details: { ok: true, duplicate: true, target: displayPath(target.path, root), summary, chainBudget, log: { ...log } },
+    };
+  };
+
+  let target = resolveInstructionFile(scope.directory, root);
+  if (target.readError) {
+    return reject(`cannot read ${displayPath(target.path, root)}: ${target.readError instanceof Error ? target.readError.message : String(target.readError)}`);
+  }
+  let existing = target.content ?? "";
+  let chainBudget = instructionChainBudget(root, scope.directory, target);
+  if (!chainBudget.ok) return reject(chainBudget.reason);
+  let merged = mergeInsight(existing, insight, chainBudget.targetAvailableBytes);
+  if (!merged.ok) return reject(merged.reason);
+  if (merged.duplicate) return duplicate(target, existing, chainBudget);
+
+  const directoryCheck = ensureDirectoryWithin(root, scope.directory);
+  if (!directoryCheck.ok) return reject(directoryCheck.reason);
+  const lock = acquireWriteLock(realpathSync(scope.directory));
+  if (!lock.ok) {
+    return reject(lock.busy
+      ? "another learn_append is writing this instruction directory; retry the request"
+      : lock.reason);
+  }
+
+  try {
+    target = resolveInstructionFile(scope.directory, root);
+    if (target.readError) {
+      return reject(`cannot read ${displayPath(target.path, root)}: ${target.readError instanceof Error ? target.readError.message : String(target.readError)}`);
+    }
+    existing = target.content ?? "";
+    chainBudget = instructionChainBudget(root, scope.directory, target);
+    if (!chainBudget.ok) return reject(chainBudget.reason);
+    merged = mergeInsight(existing, insight, chainBudget.targetAvailableBytes);
+    if (!merged.ok) return reject(merged.reason);
+    if (merged.duplicate) return duplicate(target, existing, chainBudget);
+
+    const targetDirectoryCheck = ensureDirectoryWithin(root, dirname(target.path));
+    if (!targetDirectoryCheck.ok) return reject(targetDirectoryCheck.reason);
+    const realCheck = verifyRealScope(root, target.path);
+    if (!realCheck.ok) return reject(realCheck.reason);
+    const realDirectory = realpathSync(dirname(target.path));
+    const canonicalTarget = join(realDirectory, basename(target.path));
+    const canonicalCheck = verifyRealScope(root, canonicalTarget);
+    if (!canonicalCheck.ok) return reject(canonicalCheck.reason);
+    writeFileAtomically(canonicalTarget, merged.content);
+
+    log.appended += 1;
+    log.last = { file: displayPath(target.path, root), reason: "appended" };
+    const summary = summarizeFile(merged.content);
+    const shown = displayPath(target.path, root);
+    const afterBudget = instructionChainBudget(root, scope.directory, { ...target, content: merged.content });
+    const reportedBudget = afterBudget.ok ? afterBudget : chainBudget;
+    return {
+      content: [{ type: "text", text: [
+        `Appended to ${shown}.`,
+        `That file is now ${summary.bytes} bytes (${summary.budgetPercent}% of the per-file cap), ${summary.learnedItems} learned item(s).`,
+        `${reportedBudget.availableBytes} bytes remain for this file in the host instruction chain.`,
+        "The change takes effect on the next tool call that touches this directory — the host rebuilds the instruction chain per path.",
+      ].join("\n") }],
+      details: { ok: true, added: true, target: shown, summary, chainBudget: reportedBudget, log: { ...log } },
+    };
+  } catch (error) {
+    return reject(`cannot write ${displayPath(target.path, root)}: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    releaseWriteLock(lock);
+  }
 }
 
 export default function learn(pi) {
@@ -170,9 +458,7 @@ export default function learn(pi) {
     },
     execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const root = workspaceRootOf(ctx);
-      if (!root) {
-        return failure("no workspace root available in this session");
-      }
+      if (!root) return failure("no workspace root available in this session");
 
       const scope = recommendScope({
         workspaceRoot: root,
@@ -181,25 +467,27 @@ export default function learn(pi) {
       });
       if (!scope.ok) return failure(scope.reason);
 
-      const target = resolveInstructionFile(scope.directory);
-      let content = "";
-      try {
-        if (existsSync(target.path)) content = readFileSync(target.path, "utf8");
-      } catch (error) {
-        return failure(`cannot read ${displayPath(target.path, root)}: ${error instanceof Error ? error.message : String(error)}`);
+      const target = resolveInstructionFile(scope.directory, root);
+      if (target.readError) {
+        return failure(`cannot read ${displayPath(target.path, root)}: ${target.readError instanceof Error ? target.readError.message : String(target.readError)}`);
       }
-
+      const content = target.content ?? "";
       const summary = summarizeFile(content);
+      const chainBudget = instructionChainBudget(root, scope.directory, target);
+      if (!chainBudget.ok) return failure(chainBudget.reason);
       const lines = [
         `Write this insight into: ${displayPath(target.path, root)}`,
-        `That file currently: ${summary.bytes} bytes, ${summary.lines} lines, ${summary.learnedItems} learned item(s), ${summary.budgetPercent}% of the 32 KiB budget.`,
-        summary.learnedItems >= 15
-          ? "It already carries many learned items; consider whether the insight belongs in a deeper directory instead."
-          : "Nested files take the last word for the files beneath them, so the deepest relevant directory is usually right.",
+        `That file currently: ${summary.bytes} bytes, ${summary.lines} lines, ${summary.learnedItems} learned item(s), ${summary.budgetPercent}% of the 32 KiB per-file cap.`,
+        `Instruction-chain budget before this file: ${chainBudget.targetAvailableBytes} bytes; current content uses ${chainBudget.targetFileBytes} bytes; ${chainBudget.availableBytes} bytes remain.`,
+        chainBudget.truncatedBytes > 0
+          ? `The host currently truncates this file by ${chainBudget.truncatedBytes} bytes because earlier instructions use the remaining budget.`
+          : summary.learnedItems >= 15
+            ? "It already carries many learned items; consider whether the insight belongs in a deeper directory instead."
+            : "Nested files take the last word for the files beneath them, so the deepest relevant directory is usually right.",
       ];
       return {
         content: [{ type: "text", text: lines.join("\n") }],
-        details: { ok: true, target: displayPath(target.path, root), relative: scope.relative, summary },
+        details: { ok: true, target: displayPath(target.path, root), relative: scope.relative, summary, chainBudget },
       };
     },
   });
@@ -257,81 +545,7 @@ export default function learn(pi) {
         return failure(scope.reason, log);
       }
 
-      const target = resolveInstructionFile(scope.directory);
-
-      let existing = "";
-      try {
-        if (existsSync(target.path)) existing = readFileSync(target.path, "utf8");
-      } catch (error) {
-        log.rejected += 1;
-        log.last = { reason: "read failed" };
-        return failure(`cannot read ${displayPath(target.path, root)}: ${error instanceof Error ? error.message : String(error)}`, log);
-      }
-
-      const merged = mergeInsight(existing, verdict.insight);
-      if (!merged.ok) {
-        log.rejected += 1;
-        log.last = { reason: merged.reason };
-        return failure(merged.reason, log);
-      }
-
-      if (merged.duplicate) {
-        log.duplicates += 1;
-        log.last = { file: displayPath(target.path, root), reason: "duplicate" };
-        const summary = summarizeFile(existing);
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Already present in ${displayPath(target.path, root)}; nothing written. That file is ${summary.bytes} bytes (${summary.budgetPercent}% of the 32 KiB budget).`,
-            },
-          ],
-          details: { ok: true, duplicate: true, target: displayPath(target.path, root), log: { ...log } },
-        };
-      }
-
-      try {
-        mkdirSync(dirname(target.path), { recursive: true });
-      } catch (error) {
-        log.rejected += 1;
-        log.last = { reason: "mkdir failed" };
-        return failure(`cannot create ${displayPath(target.path, root)}: ${error instanceof Error ? error.message : String(error)}`, log);
-      }
-
-      // realpath 防线在 mkdir 之后、写盘之前：此时目录已存在，realpath 可解析。
-      const realCheck = verifyRealScope(root, target.path);
-      if (!realCheck.ok) {
-        log.rejected += 1;
-        log.last = { reason: realCheck.reason };
-        return failure(realCheck.reason, log);
-      }
-
-      try {
-        writeFileSync(target.path, merged.content, "utf8");
-      } catch (error) {
-        log.rejected += 1;
-        log.last = { reason: "write failed" };
-        return failure(`cannot write ${displayPath(target.path, root)}: ${error instanceof Error ? error.message : String(error)}`, log);
-      }
-
-      log.appended += 1;
-      log.last = { file: displayPath(target.path, root), reason: "appended" };
-
-      const summary = summarizeFile(merged.content);
-      const shown = displayPath(target.path, root);
-      return {
-        content: [
-          {
-            type: "text",
-            text: [
-              `Appended to ${shown}.`,
-              `That file is now ${summary.bytes} bytes (${summary.budgetPercent}% of the 32 KiB budget), ${summary.learnedItems} learned item(s).`,
-              "The change takes effect on the next tool call that touches this directory — the host rebuilds the instruction chain per path.",
-            ].join("\n"),
-          },
-        ],
-        details: { ok: true, added: true, target: shown, summary, log: { ...log } },
-      };
+      return appendInsight(root, scope, verdict.insight, log);
     },
   });
 
@@ -351,4 +565,4 @@ function failure(reason, log) {
 }
 
 /* 便于测试直接引用。 */
-export { displayPath, isWriteEnabled, resolveInstructionFile, sessionKeyOf, workspaceRootOf, writeLog };
+export { displayPath, isWriteEnabled, resolveInstructionFile, sessionKeyOf, workspaceRootOf, writeLockPathFor, writeLog };

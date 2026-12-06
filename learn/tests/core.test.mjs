@@ -40,6 +40,12 @@ test("Windows 路径同样按分段判断", () => {
   assert.equal(isWithin("C:\\work", "C:\\work\\src\\a.ts"), true);
   assert.equal(isWithin("C:\\work", "C:\\workspace\\a.ts"), false);
 });
+test("Windows 绝对路径忽略大小写，且相对路径仍从 workspace 根计算", () => {
+  const scope = recommendScope({ workspaceRoot: "C:\\Work\\Repo", file: "c:\\work\\repo\\src\\api.ts" });
+  assert.equal(scope.ok, true);
+  assert.equal(scope.relative, "src");
+  assert.equal(isWithin("C:\\Work\\Repo", "c:\\work\\repo\\src"), true);
+});
 
 /* ------------------------------------------------------------ 作用域推荐 */
 
@@ -92,9 +98,12 @@ test("缺 workspaceRoot 时拒绝", () => {
   assert.equal(recommendScope(undefined).ok, false);
 });
 
-test("盘符根下的文件不越界", () => {
+test("盘符根路径保留斜线并正确解析根目录文件", () => {
+  assert.equal(normalizePath("C:\\"), "C:/");
   const r = recommendScope({ workspaceRoot: "C:\\", file: "C:\\a.ts" });
   assert.equal(r.ok, true);
+  assert.equal(r.directory, "C:/");
+  assert.equal(r.relative, ".");
 });
 
 /* ------------------------------------------------------------ 洞见校验 */
@@ -196,6 +205,13 @@ test("重复检测忽略首尾空白", () => {
   const existing = ["## Learned", "", "-   Never edit generated files.  "].join("\n");
   assert.equal(mergeInsight(existing, "  Never edit generated files.  ").duplicate, true);
 });
+test("重复检测不把较长规则中的子串误判为完整重复", () => {
+  const existing = "## Learned\n\n- The cache avoids disk access and improves response time.";
+  const r = mergeInsight(existing, "cache avoids disk access");
+  assert.equal(r.duplicate, false);
+  assert.equal(r.added, true);
+  assert.ok(r.content.includes("- cache avoids disk access"));
+});
 
 test("多行洞见：续行有缩进，且同一条不再写第二遍", () => {
   const twoLines = "Regenerate the client with bun run generate.\nSkipping it breaks the build.";
@@ -214,6 +230,13 @@ test("多行洞见换行风格不同也算重复（规范化空白）", () => {
   const r = mergeInsight(existing, "Regenerate the client with bun run generate.\nSkipping it breaks the build.");
   assert.equal(r.duplicate, true);
 });
+test("多行洞见跨空行时仍按完整列表项去重", () => {
+  const insight = "Apply the migration after merging.\n\nIt preserves the generated schema.";
+  const first = mergeInsight("", insight);
+  const second = mergeInsight(first.content, insight);
+  assert.equal(first.added, true);
+  assert.equal(second.duplicate, true);
+});
 
 test("保留 CRLF 风格", () => {
   const existing = ["# P", "", "- a"].join("\r\n");
@@ -227,6 +250,11 @@ test("超出体积上限时拒绝，而不是静默截断", () => {
   const r = mergeInsight(big, "This bullet pushes it over the limit for sure.");
   assert.equal(r.ok, false);
   assert.match(r.reason, /limit/);
+});
+test("mergeInsight 可按指令链剩余预算收紧单文件上限", () => {
+  const r = mergeInsight("", "A durable rule that fits the regular file limit.", 12);
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /available instruction limit/);
 });
 
 test("Learned 段只有标题时插入也保持可读（标题后有空行）", () => {
@@ -247,6 +275,10 @@ test("summarizeFile 给出体积、行数与 Learned 条数", () => {
   assert.equal(s.lines, 6);
   assert.equal(s.learnedItems, 2);
   assert.ok(s.budgetPercent > 0 && s.budgetPercent < 100);
+});
+test("summarizeFile 不统计 Learned 后续章节的列表项", () => {
+  const text = ["## Learned", "- learned rule", "## Other", "- unrelated rule"].join("\n");
+  assert.equal(summarizeFile(text).learnedItems, 1);
 });
 
 test("summarizeFile 对空内容不崩", () => {

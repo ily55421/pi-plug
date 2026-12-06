@@ -1,6 +1,6 @@
 # Learn —— 洞见回写
 
-> `local.learn` v0.2.0 · 只申请一项权限：`agent.extension`
+> `local.learn` v0.2.1 · 只申请一项权限：`agent.extension`
 
 ---
 
@@ -40,7 +40,7 @@ AGENTS.md 会进入**每一次会话的系统提示**。写坏一条，代价是
 | 会话细节 | 会话 id、ISO 时间戳、「the user asked me to…」、「好的，我明白了」 |
 | 显然事实 | 「TypeScript is a programming language」这类标准框架行为 |
 | 重复 | 与已有条目逐字相同（忽略首尾空白与 bullet 前缀）→ 跳过，不写第二次 |
-| 体积 | 结果 > 32 KiB（与宿主 `MAX_INSTRUCTION_BYTES` 一致）→ **拒绝，不静默截断** |
+| 体积 | 单文件 > 32 KiB，或追加后超过当前目标路径在宿主指令链中的剩余预算 → **拒绝，不静默截断** |
 | 越界 | 段级消解后不在 workspace 内 → 拒绝 |
 
 > 截断尤其不能做：那会悄悄删掉别人的内容。超限就报错，让人来决定删哪条。
@@ -85,9 +85,11 @@ Always use pnpm.
 
 1. **写入默认关闭**，需要显式 `pluginSettings.learnAppend === true`。`agent.extension` 的 ctx 不暴露插件设置（`runner.ts:713`），所以目前只能靠显式注入——但「改别人每次会话都要读的文件」这件事，默认关才是对的。
 2. **以 `ctx.cwd` 作为 workspace 根**。`agent.extension` 的 ctx 没有独立的 workspaceRoot 字段；`cwd` 与宿主 `loadInstructionChain(projectPath)` 的语义一致。
-3. **只写三个文件名**：`AGENTS.override.md`、`AGENTS.md`、`CLAUDE.md`（沿用宿主优先级）。不碰其他任何路径。
-4. **不做近重复检测**。两条措辞不同但意思相近的洞见会被都写入——判断「哪条该留」是人的事，插件不该替他删。（对比 `local.skill-budget`：那里也是只报近重复、不自动合并。）
-5. **写入后不主动触发重新加载**。宿主的指令链是按工具调用路径懒惰重建的，所以下一次触及该目录的工具调用就会生效；`learn_append` 的返回里也写明了这一点。
+3. **只写四种宿主指令文件**：`AGENTS.override.md`、`AGENTS.md`、`CLAUDE.md`、`.claude/CLAUDE.md`。写入前用 realpath 拒绝越界符号链接。
+4. **预算按当前目标路径的指令链计算**：包含全局指令文件和 workspace 根到目标目录的已加载文件；祖先文件占用预算后，超出目标文件剩余空间的追加会被拒绝。工具不扫描所有后代目录的指令链。
+5. **同一目录的插件写入串行化**。冲突时返回可重试错误；写入通过同目录临时文件加原子替换完成。锁文件保存在插件自己的数据目录，崩溃遗留且持有进程已退出的锁会在 60 秒后清理。
+6. **不做近重复检测**。两条措辞不同但意思相近的洞见会被都写入——判断「哪条该留」是人的事，插件不该替他删。（对比 `local.skill-budget`：那里也是只报近重复、不自动合并。）
+7. **写入后不主动触发重新加载**。宿主的指令链是按工具调用路径懒惰重建的，所以下一次触及该目录的工具调用就会生效；`learn_append` 的返回里也写明了这一点。
 
 ---
 
@@ -97,8 +99,8 @@ Always use pnpm.
 node --test tests/core.test.mjs tests/extension.test.mjs
 ```
 
-- `tests/core.test.mjs`（27 项）：路径消解与越界（含 `..` 穿越）、作用域推荐、六道校验闸门、`## Learned` 段的插入位置、重复检测、CRLF 保留、体积上限拒绝。
-- `tests/extension.test.mjs`（17 项）：真实临时目录 + 真实文件读写——只读工具不建文件、默认关闭不写、开启后写入、第二次追加、重复跳过、校验不过不落盘、越界不写、既有内容不被破坏、会话隔离。
+- `tests/core.test.mjs`（35 项）：路径消解与越界、Windows 大小写路径、作用域推荐、内容校验、完整列表项去重、CRLF、多行条目、指令链预算与 Learned 段统计。
+- `tests/extension.test.mjs`（22 项）：真实临时目录与文件读写、剩余预算拒写、指令文件优先级、符号链接子目录安全、锁冲突与重试、原子替换及会话隔离。
 
 **经宿主同款 jiti loader 实测**（真实临时目录）：
 

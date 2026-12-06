@@ -5,12 +5,13 @@
  */
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
-import learn from "../extension/index.mjs";
+import { MAX_FILE_BYTES } from "../extension/core.mjs";
+import learn, { displayPath, writeLockPathFor } from "../extension/index.mjs";
 
 const PLUGIN_DATA_DIR = "local.learn";
 
@@ -39,6 +40,10 @@ async function runWithSettings(values, fn) {
     }
   }
 }
+test("displayPath 在 Windows 路径大小写不同及盘符根下仍返回相对路径", () => {
+  assert.equal(displayPath("c:/Repo/src/AGENTS.md", "C:/repo"), "src/AGENTS.md");
+  assert.equal(displayPath("C:/AGENTS.md", "C:/"), "AGENTS.md");
+});
 
 function runWithDefaults(fn) {
   return runWithSettings(undefined, fn);
@@ -155,6 +160,37 @@ test("learn_scope 反映已有文件的预算占用", async () => {
     assert.ok(r.details.summary.bytes > 0);
   });
 });
+test("learn_scope 按宿主指令链计算目标文件可用预算", async () => {
+  await withTempDir(async (dir) => {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "AGENTS.md"), "x".repeat(MAX_FILE_BYTES), "utf8");
+    const pi = fakePi();
+    learn(pi);
+    const ctx = makeCtx({ cwd: dir });
+    const scope = await callTool(pi, "learn_scope", { directory: join(dir, "src") }, ctx);
+    assert.equal(scope.details.ok, true);
+    assert.equal(scope.details.chainBudget.targetAvailableBytes, 0);
+    assert.equal(scope.details.chainBudget.availableBytes, 0);
+
+    await runWithSettings({ learnAppend: true }, async () => {
+      const append = await callTool(pi, "learn_append", { insight: GOOD, directory: join(dir, "src") }, ctx);
+      assert.equal(append.details.ok, false);
+      assert.match(append.details.reason, /available instruction limit/);
+      assert.equal(existsSync(join(dir, "src", "AGENTS.md")), false);
+    });
+  });
+});
+
+test("空的高优先级文件不遮住宿主实际加载的非空指令文件", async () => {
+  await withTempDir(async (dir) => {
+    writeFileSync(join(dir, "AGENTS.override.md"), "  ", "utf8");
+    writeFileSync(join(dir, "AGENTS.md"), "# Project instructions\n", "utf8");
+    const pi = fakePi();
+    learn(pi);
+    const result = await callTool(pi, "learn_scope", {}, makeCtx({ cwd: dir }));
+    assert.equal(result.details.target, "AGENTS.md");
+  });
+});
 
 test("learn_scope 优先沿用已存在的 AGENTS.override.md", async () => {
   await withTempDir(async (dir) => {
@@ -213,7 +249,7 @@ test("设置不为 true 时同样关闭", async () => {
   });
 });
 
-test("符号链接目录指向工作区外时拒绝写入", async () => {
+test("外部目录符号链接的深层路径在外部创建任何目录前被拒绝", async () => {
   await withTempDir(async (dir) => {
     await runWithSettings({ learnAppend: true }, async () => {
       const outside = mkdtempSync(join(tmpdir(), "learn-out-"));
@@ -227,9 +263,9 @@ test("符号链接目录指向工作区外时拒绝写入", async () => {
         }
         const pi = fakePi();
         learn(pi);
-        const r = await callTool(pi, "learn_append", { insight: GOOD, directory: link }, makeCtx({ cwd: dir }));
+        const r = await callTool(pi, "learn_append", { insight: GOOD, directory: join(link, "nested", "deep") }, makeCtx({ cwd: dir }));
         assert.equal(r.details.ok, false, "realpath 防线必须拒绝链出 workspace 的目录");
-        assert.ok(!existsSync(join(outside, "AGENTS.md")), "内容绝不能落到链接目标里");
+        assert.equal(existsSync(join(outside, "nested")), false, "拒绝前不能在外部目标创建子目录");
       } finally {
         rmSync(outside, { recursive: true, force: true });
       }
@@ -254,6 +290,27 @@ test("开启后真实写入，并建出 Learned 段", async () => {
       const written = readFileSync(join(dir, "src", "AGENTS.md"), "utf8");
       assert.ok(written.includes("## Learned"));
       assert.ok(written.includes("bun run generate"));
+    });
+  });
+});
+test("目录锁冲突时不覆盖文件，释放后可重试", async () => {
+  await withTempDir(async (dir) => {
+    await runWithSettings({ learnAppend: true }, async () => {
+      const lockPath = writeLockPathFor(dir);
+      mkdirSync(dirname(lockPath), { recursive: true });
+      writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: "held", createdAt: Date.now() }), "utf8");
+      const pi = fakePi();
+      learn(pi);
+      const ctx = makeCtx({ cwd: dir });
+      const blocked = await callTool(pi, "learn_append", { insight: GOOD }, ctx);
+      assert.equal(blocked.details.ok, false);
+      assert.match(blocked.details.reason, /retry/);
+      assert.equal(existsSync(join(dir, "AGENTS.md")), false);
+
+      unlinkSync(lockPath);
+      const retried = await callTool(pi, "learn_append", { insight: GOOD }, ctx);
+      assert.equal(retried.details.added, true);
+      assert.equal(existsSync(lockPath), false, "写入结束后必须清理锁文件");
     });
   });
 });
