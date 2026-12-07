@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "cn.star.skill-learning",
   "name": "Skill Learning",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Turns finished work into SKILL.md. Long sessions get a silent background review.",
   "author": "TheFlareStar",
   "license": "MPL-2.0",

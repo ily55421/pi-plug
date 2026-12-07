@@ -27,7 +27,8 @@ try {
 const store = require("./skill-store.js");
 const prompts = require("./review-prompt.js");
 const compose = require("./prompt-compose.js");
-const PLUGIN_VERSION = "0.2.1";
+const { isBlockedSkillsWrite } = require("./write-guard.js");
+const PLUGIN_VERSION = "0.2.2";
 const PLUGIN_ID = "cn.star.skill-learning";
 
 let Type;
@@ -141,21 +142,6 @@ function errorResult(message) {
   return textResult({ ok: false, error: message });
 }
 
-function skillsPathIn(text) {
-  return /(?:^|[\\/])\.agents[\\/]+skills(?:[\\/]|$)/i.test(String(text || ""));
-}
-
-function isBlockedSkillsWrite(toolName, input) {
-  const n = String(toolName || "").toLowerCase();
-  if (n === "skill_manage" || n === "read" || n === "grep" || n === "glob") return false;
-  const blob = typeof input === "string" ? input : JSON.stringify(input || {});
-  if (!skillsPathIn(blob)) return false;
-  if (n === "bash" || n === "shell") {
-    return /(>>?|out-file|set-content|add-content|new-item|mkdir|ni\s|echo\s)/i.test(blob);
-  }
-  if (n === "write" || n === "edit" || n === "strreplace") return true;
-  return /SKILL\.md/i.test(blob);
-}
 
 function skillLearningExtension(pi) {
   try {
@@ -223,9 +209,9 @@ function skillLearningExtension(pi) {
     },
   });
 
-  pi.on("tool_call", (event) => {
-    const input = event && (event.input !== undefined ? event.input : event.args);
-    if (isBlockedSkillsWrite(event && event.toolName, input)) {
+  pi.on("tool_call", (event, ctx) => {
+    const input = event && (event.input !== undefined ? event.input : event.args ?? event.arguments);
+    if (isBlockedSkillsWrite(event && event.toolName, input, (ctx && ctx.cwd) || turn.cwd)) {
       return {
         block: true,
         reason:
