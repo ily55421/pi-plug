@@ -6,6 +6,8 @@ PI 已经会**读** Skill（`SKILL.md` + 按需 `Skill` 工具）。缺的是**�
 
 ---
 
+
+> 注：本文是最初的移植方案。0.3.0 起的实际行为以 README / CHANGELOG 为准：技能直接位于 `skills/<name>/`，并新增 `skill_manage action=audit`（只读巡检）与 `action=adopt`（显式接管后修复）。
 ## 0. 一句话
 
 做一个 PI 插件 `cn.star.skill-learning`：
@@ -23,7 +25,7 @@ PI 已经会**读** Skill（`SKILL.md` + 按需 `Skill` 工具）。缺的是**�
 
 - 不微调模型、不上 RL / GEPA
 - 不把 Hermes 的 `skill_manage` / `background_review.py` / Curator 源码移植过来
-- 不改 bundled / marketplace / 用户手写 skill（只动 `learned/`）
+- 不改 bundled / marketplace / 用户手写 skill，除非用户显式 `skill_manage action=adopt` 接管；未接管的技能只做只读巡检，不改写
 - 不在 Plan 模式写 skill（PI 插件工具在 Plan 下是禁用的）
 - 不把学习结果写进聊天 transcript（后台复盘对用户静默，面板里可审计）
 

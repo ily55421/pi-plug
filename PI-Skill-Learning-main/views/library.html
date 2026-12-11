@@ -55,12 +55,28 @@
       .err {
         color: tomato;
       }
+      h2 {
+        font-size: 12px;
+        font-weight: 600;
+        margin: 18px 0 4px;
+        color: GrayText;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+      .repair-meta {
+        color: GrayText;
+        font-size: 12px;
+      }
     </style>
   </head>
   <body>
     <h1>已学技能</h1>
     <div class="meta" id="meta">加载中…</div>
     <ul id="list"></ul>
+    <section id="repair-section" hidden>
+      <h2>最近修复</h2>
+      <ul id="repairs"></ul>
+    </section>
     <button id="reload" type="button">刷新</button>
     <script>
       async function load() {
@@ -84,9 +100,39 @@
             li.textContent = "还没有 learned skill。完成一轮复杂任务，或在对话里 /learn。";
             list.appendChild(li);
           }
+          renderRepairs((data && data.repairs) || []);
         } catch (err) {
           meta.innerHTML = `<span class="err">${escapeHtml(String(err && err.message ? err.message : err))}</span>`;
         }
+
+      function renderRepairs(repairs) {
+        const section = document.getElementById("repair-section");
+        const box = document.getElementById("repairs");
+        box.textContent = "";
+        if (!repairs.length) {
+          section.hidden = true;
+          return;
+        }
+        section.hidden = false;
+        for (const r of repairs.slice(0, 12)) {
+          const li = document.createElement("li");
+          const name = document.createElement("div");
+          name.className = "name";
+          name.textContent = r.name || "(unknown)";
+          const action = document.createElement("span");
+          action.className = "tag";
+          action.textContent = r.action || "patch";
+          name.appendChild(document.createTextNode(" "));
+          name.appendChild(action);
+          const detail = document.createElement("div");
+          detail.className = "repair-meta";
+          const when = String(r.at || "").replace("T", " ").slice(0, 19);
+          detail.textContent = [when, r.reason || ""].filter(Boolean).join(" · ");
+          li.appendChild(name);
+          li.appendChild(detail);
+          box.appendChild(li);
+        }
+      }
       }
       function escapeHtml(s) {
         return String(s)

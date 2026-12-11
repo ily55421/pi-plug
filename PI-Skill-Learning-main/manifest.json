@@ -2,20 +2,20 @@
   "schemaVersion": 1,
   "id": "cn.star.skill-learning",
   "name": "Skill Learning",
-  "version": "0.2.2",
-  "description": "Turns finished work into SKILL.md. Long sessions get a silent background review.",
+  "version": "0.3.6",
+  "description": "Turns finished work into SKILL.md and repairs stale or misfiled skills.",
   "author": "TheFlareStar",
   "license": "MPL-2.0",
   "i18n": {
     "en": {
       "name": "Skill Learning",
-      "description": "Turns finished work into SKILL.md. Long sessions get a silent background review.",
-      "safetyNotes": "Requests agent.extension (unsandboxed sidecar code, same trust as the agent itself), agent.complete (one-shot LLM with tools disabled), and agent.prompt.inject (a short catalog skill). Skill files are written with Node fs only as direct children of ~/.agents/skills/<name>/ or <project>/.agents/skills/<name>/. User/marketplace skills this plugin did not create are never modified. Background review does not post into the chat transcript."
+      "description": "Turns finished work into SKILL.md and repairs stale or misfiled skills.",
+      "safetyNotes": "Requests agent.extension (unsandboxed sidecar code, same trust as the agent itself), agent.complete (one-shot LLM with tools disabled), and agent.prompt.inject (a short catalog skill). Skill files are written with Node fs only as direct children of ~/.agents/skills/<name>/ or <project>/.agents/skills/<name>/. Skills this plugin did not create are never modified unless the user explicitly runs skill_manage action=adopt, which records the adoption in .skill-learning/usage.json and repairs.json without rewriting the file. Before any repair the previous content is backed up under .skill-learning/history/<name>/, a numeric digest blocks concurrent overwrites, and audits are read-only. Background review does not post into the chat transcript."
     },
     "zh-CN": {
       "name": "技能学习",
-      "description": "做完一轮把还能再用的流程写成 SKILL.md。长会话会静默复盘。",
-      "safetyNotes": "需要 agent.extension（在 sidecar 内运行，信任级别与 Agent 相同）、agent.complete（无工具的一次性补全）、agent.prompt.inject（一条短目录 skill）。写盘只用 Node fs，且写成技能界面能扫到的直接子目录；不改本插件未创建的用户/市场 skill。后台复盘不写入聊天。"
+      "description": "做完一轮把还能再用的流程写成 SKILL.md；旧技能失效或触发错位时就地修复。",
+      "safetyNotes": "需要 agent.extension（在 sidecar 内运行，信任级别与 Agent 相同）、agent.complete（无工具的一次性补全）、agent.prompt.inject（一条短目录 skill）。写盘只用 Node fs，且写成技能界面能扫到的直接子目录。本插件未创建的技能默认不改；只有用户显式调用 skill_manage action=adopt 后才会登记进 .skill-learning/usage.json 与 repairs.json 纳入维护，登记本身不改正文。修复前把上一版备份到 .skill-learning/history/<name>/，用内容摘要阻止并发覆盖，巡检只读不写。后台复盘不写入聊天。"
     }
   },
   "main": "main.js",
@@ -32,6 +32,11 @@
         "id": "skill-learning.review-now",
         "title": "Skill Learning: Drain review queue",
         "keywords": ["skill", "review"]
+      },
+      {
+        "id": "skill-learning.audit",
+        "title": "Skill Learning: Audit learned skills",
+        "keywords": ["skill", "audit", "stale"]
       }
     ],
     "views": [

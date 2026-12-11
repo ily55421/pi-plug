@@ -81,3 +81,48 @@ describe("packReviewUser maxSkills hint", () => {
     assert.doesNotMatch(unlimited, /Skill limit reached/);
   });
 });
+
+it("packReviewUser 在技能正文标题里带上入队快照摘要", () => {
+  const packed = prompts.packReviewUser({
+    workspace: "/repo",
+    toolCallCount: 12,
+    learnedCatalog: [{ name: "skill-a", description: "A" }],
+    skillBodies: [{ name: "skill-a", content: "body", digest: "snaphash" }],
+    messages: [],
+  });
+  assert.match(packed, /existing skill skill-a \(expected_hash: snaphash\)/);
+});
+
+it("normalizeReview 服务端截断超限 ops 并报告 droppedOps", () => {
+  const ops = Array.from({ length: 10 }, (_, i) => ({ action: "patch", name: "s", old_string: String(i), new_string: "x" }));
+  const dflt = apply.normalizeReview({ decision: "update", reason: "r", ops });
+  assert.equal(dflt.ops.length, 8, "默认上限 8");
+  assert.equal(dflt.droppedOps, 2);
+  const repair = apply.normalizeReview({ decision: "update", reason: "r", ops }, 6);
+  assert.equal(repair.ops.length, 6, "repair 上限 6");
+  assert.equal(repair.droppedOps, 4);
+});
+
+it("constrainRepairOps 默认最多保留 6 条，constrainReviewOps 默认最多 8 条", () => {
+  const rootA = path.join(os.tmpdir(), "learned-root-a");
+  const target = {
+    name: "deploy-staging",
+    digest: "queuedhash",
+    root: rootA,
+    path: path.join(rootA, "deploy-staging", "SKILL.md"),
+    supportFiles: {},
+    supportFilesComplete: true,
+  };
+  const ops = Array.from({ length: 10 }, (_, i) => ({
+    action: "patch",
+    name: "deploy-staging",
+    old_string: `old-${i}`,
+    new_string: "x",
+  }));
+  const repair = apply.constrainRepairOps(ops, [target]);
+  assert.equal(repair.ops.length, 6);
+  assert.equal(repair.dropped.length, 4);
+  const review = apply.constrainReviewOps(ops, [target]);
+  assert.equal(review.ops.length, 8);
+  assert.equal(review.dropped.length, 2);
+});
