@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.code-intel",
   "name": "Code Intelligence",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Session-scoped LSP navigation and diagnostics for PI-Desktop 0.24. Starts only user-configured local language servers; no downloads, shell command construction, or native IDE UI.",
   "i18n": {
     "zh-CN": {

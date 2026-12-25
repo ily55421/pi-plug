@@ -4,7 +4,9 @@
 
 ## 安装与配置
 
-在 PI-Desktop 导入 `dist/local.code-intel-0.2.1.piplug`，授予 `agent.extension`、`agent.prompt.inject` 并启用。升级后完全退出 PI-Desktop（含托盘）再重新打开，开启新会话以加载新版扩展。插件管理语言服务器进程，读取本次会话的项目文件；需要信任插件及所配置的服务器。
+在 PI-Desktop 导入 `dist/local.code-intel-0.2.2.piplug`，授予 `agent.extension`、`agent.prompt.inject` 并启用。升级后完全退出 PI-Desktop（含托盘）再重新打开，开启新会话以加载新版扩展。插件管理语言服务器进程，读取本次会话的项目文件；需要信任插件及所配置的服务器。
+
+**0.2.2 变更**：内置 jdtls 配方与 README 示例补全 JVM 资源上限（`-XX:CICompilerCount=2`、GC 线程 4/1、`MaxMetaspaceSize=384m`、`ReservedCodeCacheSize=128m`）与 JDT 导入排除设置（排除 `node_modules`/`Temp`/`target` 等、关闭 Gradle 扫描、不生成 `.project`），降低多核机器上索引/构建期 CPU 尖峰与常驻内存；生产 settings.json 已在 2026-12-25 按同配方调优。详见 `reports/JDT-资源调优.md`。
 
 **0.2.1 修复**：宿主最终退出时立即清理无引用服务器，保留其他活动会话的共享实例；共享初始化和查询结束后补做空闲池数量检查，并等待正在执行的淘汰任务收尾。
 
@@ -61,17 +63,38 @@ Windows 内置 npm 配方会从 PATH 对应的已安装包中解析 Node 脚本�
     "-Dosgi.sharedConfiguration.area.readOnly=true",
     "-Dosgi.configuration.cascaded=true",
     "-Xms256m", "-Xmx1G",
+    "-XX:+UseG1GC", "-XX:+UseStringDeduplication",
+    "-XX:CICompilerCount=2", "-XX:ParallelGCThreads=4", "-XX:ConcGCThreads=1",
+    "-XX:MaxMetaspaceSize=384m", "-XX:ReservedCodeCacheSize=128m",
     "--add-modules=ALL-SYSTEM",
     "--add-opens", "java.base/java.util=ALL-UNNAMED",
     "--add-opens", "java.base/java.lang=ALL-UNNAMED",
     "-jar", "C:/tools/jdtls/plugins/org.eclipse.equinox.launcher_1.8.0.jar",
     "-data", "${dataRoot}/jdtls/${workspaceHash}"
   ],
+    "initializationOptions": {
+      "settings": {
+        "java": {
+          "autobuild": { "enabled": true },
+          "maxConcurrentBuilds": 1,
+          "import": {
+            "exclusions": ["**/node_modules/**", "**/Temp/**", "**/target/**", "**/build/**", "**/dist/**", "**/.git/**"],
+            "maven": { "enabled": true },
+            "gradle": { "enabled": false },
+            "generatesMetadataFilesAtProjectRoot": false
+          },
+          "eclipse": { "downloadSources": false },
+          "maven": { "downloadSources": false }
+        }
+      }
+    },
   "extensions": [".java"],
   "languageId": "java",
   "environment": { "JAVA_HOME": "C:/Program Files/Eclipse Adoptium/jdk-25" }
 }
 ```
+
+**Java 资源调优**：示例里的 `-XX` 参数在多核机器上把 JIT 编译线程限制为 2、GC 线程 4/1，并给 Metaspace（384m）与 CodeCache（128m）封顶——jdtls 索引/构建期默认会启用十多个编译线程，峰值 CPU 可达数核，上限把尖峰压回约 1–2 核；`-XX:+UseStringDeduplication` 靠去重索引期大量重复字符串降低堆占用。`initializationOptions.settings` 的排除项让 jdtls 不扫描 `node_modules`、`target`、`build`、工作区 `Temp` 等目录，并关闭 Gradle 扫描与源码下载，减少导入与每次构建的无关工作；`autobuild` 保持开启，否则 Agent 编辑后的诊断回流会失去跨文件语义错误。首次导入大型 Maven 工程时的索引是一次性成本，完成后空闲 CPU 回零；工作区内若有正在运行的服务持续写构建输出目录，排除它们可避免反复重建。
 
 `JAVA_HOME` 已在继承白名单内（还有 `JDK_HOME`、`MAVEN_HOME`、`M2_HOME`、`GRADLE_USER_HOME`），只有启动插件的进程本身没有该变量时才需要在 `environment` 里补。
 

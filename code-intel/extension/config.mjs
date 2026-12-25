@@ -53,12 +53,38 @@ const BUILTIN_SERVERS = [
   },
   {
     // jdtls 必须带 -data，且同一数据目录只能有一个实例；默认停用，避免没装
-    // 的机器把 .java 变成硬失败。用 java -jar 覆盖时可沿用这些占位符。
+    // 的机器把 .java 变成硬失败。覆盖本条目时保留这些 -XX 资源上限与 settings：
+    // 多核机器上 JIT/GC 默认并行度很高（如 32 核时 CICompilerCount=15、
+    // ConcGCThreads=6），索引与构建期会把多核吃满；上限把 CPU 尖峰压回约 1–2 核。
+    // MaxMetaspaceSize 与 ReservedCodeCacheSize 限制 JVM 提交内存（实测 28 个
+    // Maven 模块索引完成后 metaspace used 仅约 103 MB，384m 留有余量），
+    // import.exclusions 排除构建输出与前端目录，减少导入和每次构建的无关工作。
     id: "jdtls",
     extensions: [".java"],
     languageId: "java",
     command: "jdtls",
-    args: ["-data", "${dataRoot}/jdtls/${workspaceHash}"],
+    args: [
+      "-Xms256m", "-Xmx1G",
+      "-XX:+UseG1GC", "-XX:+UseStringDeduplication",
+      "-XX:CICompilerCount=2", "-XX:ParallelGCThreads=4", "-XX:ConcGCThreads=1",
+      "-XX:MaxMetaspaceSize=384m", "-XX:ReservedCodeCacheSize=128m",
+      "-data", "${dataRoot}/jdtls/${workspaceHash}",
+    ],
+    initializationOptions: {
+      settings: {
+        java: {
+          autobuild: { enabled: true },
+          maxConcurrentBuilds: 1,
+          import: {
+            exclusions: ["**/node_modules/**", "**/Temp/**", "**/target/**", "**/build/**", "**/dist/**", "**/.git/**"],
+            gradle: { enabled: false },
+            generatesMetadataFilesAtProjectRoot: false,
+          },
+          eclipse: { downloadSources: false },
+          maven: { downloadSources: false },
+        },
+      },
+    },
     enabled: false,
   },
 ];

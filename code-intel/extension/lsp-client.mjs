@@ -136,7 +136,7 @@ export class LspClient {
           workspace: { symbol: {}, applyEdit: false, configuration: true },
         },
         initializationOptions: this.server.initializationOptions,
-        clientInfo: { name: "local.code-intel", version: "0.2.1" },
+        clientInfo: { name: "local.code-intel", version: "0.2.2" },
       }, this.startController.signal, this.limits.startupTimeoutMs);
       this.capabilities = result?.capabilities && typeof result.capabilities === "object" ? result.capabilities : {};
       if (this.capabilities.positionEncoding && this.capabilities.positionEncoding !== "utf-16") {

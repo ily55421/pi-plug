@@ -1,0 +1,98 @@
+{
+  "version": "0.2.2",
+  "recordedAt": "2026-12-25T03:27:47.135Z",
+  "checks": {
+    "checkExitCode": 0,
+    "javascriptFiles": 31,
+    "tests": 70,
+    "pass": 62,
+    "skipped": 8,
+    "fail": 0,
+    "realJdtlsTunedRecipe": true
+  },
+  "skipped": [
+    "official v0.24.0 loader: 未配置 CODE_INTEL_HOST_RUNNER",
+    "official loader with real TypeScript: 未配置宿主 runner 入口",
+    "real jdtls ×2: 未配置 CODE_INTEL_REAL_JDTLS_* 入口（本轮已在隔离 scratch 用真实 jdtls 1.64 + JDK 25 按生产配方单独端到端验证）",
+    "real TypeScript server: 未配置 CODE_INTEL_REAL_LSP_ENTRY",
+    "real Pyright: 未配置 CODE_INTEL_REAL_PYRIGHT_ENTRY",
+    "real gopls: 未配置 CODE_INTEL_REAL_GOPLS",
+    "Windows 符号链接权限"
+  ],
+  "package": {
+    "file": "dist/local.code-intel-0.2.2.piplug",
+    "bytes": 2630182,
+    "entries": 96,
+    "sha256": "791086c4de646725d1f1f9e6d5875a38dab8fc9fa9cb5fb2525f6665d77d6658"
+  },
+  "sources": [
+    {
+      "file": "manifest.json",
+      "sha256": "9fff9d6e226853b49ccf3724608d1c496dbcca2a0af9d1832b6e01b9b1a3d78d"
+    },
+    {
+      "file": "package.json",
+      "sha256": "68184c8a9903ce03edaac1f6bd936aa83141ff7bc7ad0e37485f13a76f30995b"
+    },
+    {
+      "file": "README.md",
+      "sha256": "779cf781df7af37f959b40304dd921a985738c698f3911cbf4c78c7988235c5d"
+    },
+    {
+      "file": "main.js",
+      "sha256": "50bec1a13932f6084e8458530cd40f2a909493287cb3065a04f3667cf0062891"
+    },
+    {
+      "file": "scripts/check.mjs",
+      "sha256": "a1eccee4cab30b2fff41a0d242c911bd4a0ea71d68811613f54c8d26b787af93"
+    },
+    {
+      "file": "reports/JDT-资源调优.md",
+      "sha256": "245978adfd021dc6631b88a22b665436e837b56faebccc7a8ac515d47a86276e"
+    },
+    {
+      "file": "extension/config.mjs",
+      "sha256": "adfe4880074a09f169b837fda9e50b77e260cc5ff4fc7f16fc7d3b0887b117a3"
+    },
+    {
+      "file": "extension/diagnostics.mjs",
+      "sha256": "78097edf6b346249a479fa4b650dea3325b73b098c27311799acf8d45d3c057d"
+    },
+    {
+      "file": "extension/errors.mjs",
+      "sha256": "71867c75f22dec9e2ebf8253264d712ee569997cae526609937d10cabdae59a5"
+    },
+    {
+      "file": "extension/index.mjs",
+      "sha256": "05b231d8207a52cfc3f5ac9bf7796283302e3511e749941aa3e9d74af97c0e58"
+    },
+    {
+      "file": "extension/jsonrpc.mjs",
+      "sha256": "6f0a4acad57b493a4d72033c7044294e523ef082c200552e61062f7b062597e2"
+    },
+    {
+      "file": "extension/lsp-client.mjs",
+      "sha256": "fd0a345798a9c409c671f66b56e4ef85756ef8ebac67ebc629d1b4bc5214e8fe"
+    },
+    {
+      "file": "extension/lsp-manager.mjs",
+      "sha256": "523b489a78b3d969c04094fc15e0c7e997b9dfda46ae312f5d754a0d27a516a3"
+    },
+    {
+      "file": "extension/process-tree.mjs",
+      "sha256": "2a5d5870e595e2abc3cff8bb61bdaaa20321eb471ab2d074019a7778e01dccdb"
+    },
+    {
+      "file": "extension/server-command.mjs",
+      "sha256": "cf7ebca881f752287958e01c4f22592879a5c4990fac61353e93b9b772d22fcf"
+    },
+    {
+      "file": "extension/tool.mjs",
+      "sha256": "e8311c83220451c7d13386ac12370914bb2b9a21f67a6be9cb8e27228cf34e00"
+    },
+    {
+      "file": "extension/workspace.mjs",
+      "sha256": "82536c42933585b84d68c9717f9b12881068e202abb051c7fe73d656687dc345"
+    }
+  ]
+}
