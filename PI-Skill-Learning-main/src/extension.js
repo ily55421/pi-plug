@@ -32,8 +32,9 @@ try {
 const store = require("./skill-store.js");
 const prompts = require("./review-prompt.js");
 const compose = require("./prompt-compose.js");
-const { isBlockedSkillsWrite } = require("./write-guard.js");
-const PLUGIN_VERSION = "0.3.6";
+const scopePaths = require("./scope-paths.js");
+const { findBlockedSkillsWrite } = require("./write-guard.js");
+const PLUGIN_VERSION = "0.3.7";
 const PLUGIN_ID = "cn.star.skill-learning";
 
 let Type;
@@ -51,9 +52,20 @@ function stringParam(description, optional) {
   return { type: "string", description };
 }
 
+function boolParam(description, optional) {
+  if (Type) {
+    const t = Type.Boolean({ description });
+    return optional ? Type.Optional(t) : t;
+  }
+  return { type: "boolean", description };
+}
+
 const ACTIONS = "create | patch | write_file | delete | audit | adopt";
 /** 真正改写了技能内容的动作；只有这些才算“本轮已处理”，能免掉后台修复。 */
 const CONTENT_WRITE_ACTIONS = new Set(["create", "patch", "write_file", "delete"]);
+const SCOPE_DESC =
+  "auto | global | project (default auto: pick the root where the skill actually lives: loaded file, project root, config root, global root)";
+const ADOPT_DESC = "true = register an existing unmanaged skill before patching it (records the adoption in the repair log)";
 
 function buildParameters() {
   if (Type) {
@@ -67,6 +79,8 @@ function buildParameters() {
       expected_hash: stringParam("digest returned by audit/read; blocks a concurrent overwrite", true),
       reason: stringParam("why this change is needed (repair record)", true),
       evidence: stringParam("observed failure or user correction that justifies the change", true),
+      scope: stringParam(SCOPE_DESC, true),
+      adopt: boolParam(ADOPT_DESC, true),
     });
   }
   return {
@@ -81,6 +95,8 @@ function buildParameters() {
       expected_hash: { type: "string", description: "digest returned by audit/read; blocks a concurrent overwrite" },
       reason: { type: "string", description: "why this change is needed (repair record)" },
       evidence: { type: "string", description: "observed failure or user correction that justifies the change" },
+      scope: { type: "string", description: SCOPE_DESC },
+      adopt: { type: "boolean", description: ADOPT_DESC },
     },
     required: ["action"],
   };
@@ -209,12 +225,13 @@ function supportInfoFromPath(resolved) {
 function resolveSkillPath(cwd, name) {
   if (!name) return "";
   const roots = [];
+  const projectSkillsRoot = projectSkillsRootFor(cwd);
+  if (projectSkillsRoot) roots.push(projectSkillsRoot);
   try {
     roots.push(currentRoot(cwd));
   } catch {
     /* ignore */
   }
-  if (cwd) roots.push(path.join(cwd, ".agents", "skills"));
   try {
     roots.push(store.learnedRoot({ scope: "global" }));
   } catch {
@@ -223,8 +240,9 @@ function resolveSkillPath(cwd, name) {
   const seen = new Set();
   for (const root of roots) {
     const file = path.join(root, name, "SKILL.md");
-    if (seen.has(file)) continue;
-    seen.add(file);
+    const key = scopePaths.canonical(file);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
     try {
       if (fs.statSync(file).isFile()) return file;
     } catch {
@@ -232,6 +250,12 @@ function resolveSkillPath(cwd, name) {
     }
   }
   return "";
+}
+
+/** 文件属于项目技能根就是 project，否则按 global。 */
+function scopeOfSkillFile(cwd, file) {
+  const root = projectSkillsRootFor(cwd);
+  return root && file && scopePaths.isInside(root, file) ? "project" : "global";
 }
 
 function noteLoad(name, filePath, source, scope) {
@@ -294,7 +318,7 @@ function noteToolResult(event, ctx) {
     if (loaded) {
       const cwd = (ctx && ctx.cwd) || turn.cwd;
       const file = resolveSkillPath(cwd, loaded);
-      const scope = file && cwd && path.resolve(file).startsWith(`${path.resolve(cwd)}${path.sep}`) ? "project" : "global";
+      const scope = scopeOfSkillFile(cwd, file);
       noteLoad(loaded, file, "skill", scope);
     }
   } else if (lower === "read" || lower === "view") {
@@ -303,8 +327,7 @@ function noteToolResult(event, ctx) {
     const cwd = (ctx && ctx.cwd) || turn.cwd;
     const resolved = resolveReadPath(cwd, raw);
     if (loaded) {
-      const scope =
-        cwd && resolved && path.resolve(resolved).startsWith(`${path.resolve(cwd)}${path.sep}`) ? "project" : "global";
+      const scope = scopeOfSkillFile(cwd, resolved);
       noteLoad(loaded, resolved, "read", scope);
     }
     // 支持文件也登记摘要：之后 write_file 覆盖它时可以用本轮读到的版本兜底校验。
@@ -327,10 +350,48 @@ function logEnqueue(root, message) {
   }
 }
 
+/** 当前会话的项目根：向上找 .agents/skills 或 .git，不越过 home；找不到退回 cwd。 */
+function projectRootFor(cwd) {
+  const workspace = cwd || turn.cwd || "";
+  if (!workspace) return "";
+  try {
+    return scopePaths.findProjectRoot(workspace, { home: store.homedir() });
+  } catch {
+    return scopePaths.normalizePath(workspace);
+  }
+}
+
+function projectSkillsRootFor(cwd) {
+  const dir = projectRootFor(cwd);
+  return dir ? scopePaths.skillsRootOf(dir) : "";
+}
+
 function currentRoot(cwd) {
+  const workspace = cwd || turn.cwd;
   const globalRoot = store.learnedRoot({ scope: "global" });
   const cfg = store.loadConfig(globalRoot);
-  return store.learnedRoot(cfg, cwd || turn.cwd);
+  // scope=project 时 root 钉在项目根：子目录会话不再解析到 <子目录>/.agents/skills。
+  if (cfg && cfg.scope === "project") {
+    const dir = projectRootFor(workspace);
+    if (dir) return store.learnedRoot(cfg, dir);
+  }
+  return store.learnedRoot(cfg, workspace);
+}
+
+/** 当前会话受保护的技能根：全局根 + 项目根（按 cwd 向上解析）。 */
+function guardedRoots(cwd) {
+  let globalRoot = "";
+  try {
+    globalRoot = store.learnedRoot({ scope: "global" });
+  } catch {
+    globalRoot = "";
+  }
+  return scopePaths.protectedRoots({
+    cwd: cwd || turn.cwd || "",
+    globalRoot,
+    home: store.homedir(),
+    projectDir: projectRootFor(cwd),
+  });
 }
 
 function textResult(payload) {
@@ -342,6 +403,27 @@ function textResult(payload) {
 
 function errorResult(message) {
   return textResult({ ok: false, error: message });
+}
+
+/** 结构化失败：agent 拿到 code 与 next 就能自己恢复，不用猜下一步。 */
+function structuredError(code, message, extra) {
+  return textResult({ ok: false, code, error: message, ...(extra || {}) });
+}
+
+function isManagedIn(root, name) {
+  try {
+    return store.listManaged(root).includes(name);
+  } catch {
+    return false;
+  }
+}
+
+function skillDigestAt(file) {
+  try {
+    return store.skillDigest(fs.readFileSync(file, "utf8"));
+  } catch {
+    return "";
+  }
 }
 
 
@@ -362,44 +444,144 @@ function skillLearningExtension(pi) {
     name: "skill_manage",
     label: "Skill manage",
     description:
-      "Create, repair, audit, or archive a SKILL.md under ~/.agents/skills/<name>/ (visible in Settings → Skills). create MUST include When to Use, Procedure with verbatim commands, Pitfalls, and Verification. Prefer patch after loading or reading the existing file. action=audit reports stale paths and trigger/scope misplacement without writing. action=adopt registers an existing skill as maintained by this plugin before repairing it.",
+      "Create, repair, audit, or archive a SKILL.md under the active skill root (~/.agents/skills/<name>/ for global scope, <project>/.agents/skills/<name>/ for project scope; Settings → Skills lists both). scope=auto resolves the root where the skill actually lives: this turn's loaded file, project root found by walking up to .agents/skills or .git, config root, global root. create MUST include When to Use, Procedure with verbatim commands, Pitfalls, and Verification. Prefer patch after loading or reading the existing file. patch/write_file failures carry code=READ_BEFORE_WRITE|NOT_MANAGED|SKILL_NOT_FOUND with a next step; adopt:true registers an unmanaged skill and patches it in one call. action=audit reports stale paths and trigger/scope misplacement without writing. action=adopt registers an existing skill as maintained by this plugin before repairing it.",
     parameters: buildParameters(),
     async execute(_id, params) {
       try {
-        const root = currentRoot();
-        store.ensureDir(root);
-        const cfg = store.loadEffectiveConfig(root);
-        if (!cfg.enabled) return errorResult("learning loop is disabled in plugin settings");
+        const cwd = turn.cwd;
+        const baseRoot = currentRoot(cwd);
+        const globalRoot = store.learnedRoot({ scope: "global" });
+        const projectSkillsRoot = projectSkillsRootFor(cwd);
+        const baseCfg = store.loadEffectiveConfig(baseRoot);
+        if (!baseCfg.enabled) return errorResult("learning loop is disabled in plugin settings");
         const action = String(params?.action || "");
         const name = String(params?.name || "");
         const reason = String(params?.reason || "");
         const evidence = String(params?.evidence || "");
         const expectedHash = String(params?.expected_hash || "");
+        const scopeParam = String(params?.scope || "auto").toLowerCase();
+        const autoAdopt = params?.adopt === true;
+
+        const resolveTarget = (skillName) => {
+          const loaded = turn.loadedSkills.get(skillName) || {};
+          return scopePaths.resolveSkillRoot({
+            name: skillName,
+            loadedPath: loaded.path || "",
+            projectSkillsRoot,
+            configRoot: baseRoot,
+            globalRoot,
+            scope: scopeParam,
+          });
+        };
 
         if (action === "audit") {
+          const audited = name ? resolveTarget(name) : null;
+          const auditRoot = audited ? audited.root : scopeParam === "global" ? globalRoot : baseRoot;
+          store.ensureDir(auditRoot);
+          // 作用域决定 machine-path-in-global 这类判断，必须按实际审计的根传下去。
+          const auditScope = scopePaths.samePath(auditRoot, globalRoot) ? "global" : "project";
           turn.auditNames.add(name || "*");
-          // 作用域决定 machine-path-in-global 这类判断，必须按当前生效配置传下去。
-          const auditScope = cfg.scope === "project" ? "project" : "global";
-          return textResult(store.auditSkills(root, { name: name || undefined, verifyPaths: true, scope: auditScope }));
+          const report = store.auditSkills(auditRoot, {
+            name: name || undefined,
+            verifyPaths: true,
+            scope: auditScope,
+          });
+          return textResult({ ...report, scope: auditScope, root: scopePaths.normalizePath(auditRoot) });
         }
         if (action !== "create" && !name) {
           return errorResult(`name is required for action "${action}"`);
         }
+        const target = resolveTarget(name);
+        if (!target) {
+          return errorResult("cannot resolve a skill root (no workspace, config root, or global root is available)");
+        }
+        const root = target.root;
+        store.ensureDir(root);
+        const cfg = store.loadEffectiveConfig(root);
+        const resolvedFile = store.skillFile(root, name);
+        const targetInfo = {
+          name,
+          root: scopePaths.normalizePath(root),
+          scope: target.scope,
+          resolvedBy: target.source,
+        };
+
+        if ((action === "patch" || action === "write_file") && !fs.existsSync(resolvedFile)) {
+          return structuredError("SKILL_NOT_FOUND", `skill "${name}" not found at ${resolvedFile}`, {
+            ...targetInfo,
+            targetFile: scopePaths.normalizePath(resolvedFile),
+            next: {
+              action: "create",
+              name,
+              hint: `create the skill under ${targetInfo.root}, or pass scope=global|project to pick the other root`,
+            },
+          });
+        }
         // 读前写必须绑定到“实际加载的那个文件”：同名但在另一个 scope 的副本不算数，
-        // 读了全局技能也不能借此 patch 项目技能（反之亦然）。
+        // 读了全局技能也不能借此 patch 项目技能（反之亦然）。比对的是上面按实际位置
+        // 解析出的目标文件，错误里同时给出两个路径和下一步动作。
         if (action === "patch" || action === "write_file") {
           const entry = turn.loadedSkills.get(name);
+          const expectedFile = path.resolve(resolvedFile);
           if (!entry || !entry.path) {
-            return errorResult(
-              `read-before-write: load "${name}" with the Skill tool or read its SKILL.md in this turn, then retry ${action}`,
+            return structuredError(
+              "READ_BEFORE_WRITE",
+              `read-before-write: load "${name}" with the Skill tool or read ${expectedFile} in this turn, then retry ${action}`,
+              {
+                ...targetInfo,
+                targetFile: scopePaths.normalizePath(expectedFile),
+                next: {
+                  action,
+                  name,
+                  hint: `read ${expectedFile} in this turn, then retry skill_manage action=${action}`,
+                },
+              },
             );
           }
-          const expectedFile = path.resolve(store.skillFile(root, name));
           if (!store.samePath(entry.path, expectedFile)) {
-            return errorResult(
-              `read-before-write: "${name}" was loaded from ${entry.path}, which is not the current-scope file ${expectedFile}; load that file in this turn, then retry ${action}`,
+            return structuredError(
+              "READ_BEFORE_WRITE",
+              `read-before-write: "${name}" was loaded from ${entry.path}, but the resolved target file is ${expectedFile} (root ${targetInfo.root}, resolved by ${target.source}); load that file in this turn, then retry ${action}`,
+              {
+                ...targetInfo,
+                loadedPath: entry.path,
+                targetFile: scopePaths.normalizePath(expectedFile),
+                next: {
+                  action,
+                  name,
+                  hint: `read ${expectedFile} in this turn, then retry skill_manage action=${action}`,
+                },
+              },
             );
           }
+        }
+        // 未托管不再直接失败：返回 NOT_MANAGED + next=adopt；adopt:true 时先登记再改。
+        if ((action === "patch" || action === "write_file") && !isManagedIn(root, name)) {
+          if (!autoAdopt) {
+            const digest = skillDigestAt(resolvedFile);
+            return structuredError(
+              "NOT_MANAGED",
+              `skill "${name}" is not managed by skill-learning; will not modify a Skills-UI skill we did not create`,
+              {
+                ...targetInfo,
+                path: scopePaths.normalizePath(resolvedFile),
+                digest,
+                next: {
+                  action: "adopt",
+                  name,
+                  expected_hash: digest,
+                  hint: `run skill_manage action=adopt name=${name}, or repeat ${action} with adopt: true`,
+                },
+              },
+            );
+          }
+          // adopt 本身不改正文，只把归属与基准摘要写进 usage/repairs 日志。
+          store.adoptSkill(root, {
+            name,
+            expectedHash: "",
+            reason: `auto-adopt before ${action}${reason ? `: ${reason}` : ""}`,
+          });
+          turn.adoptedNames.add(name);
         }
 
         const createdBy = "agent";
@@ -460,7 +642,7 @@ function skillLearningExtension(pi) {
               path: (result && result.path) || prev.path || "",
               digest: String((result && result.digest) || ""),
               source: prev.source || "skill_manage",
-              scope: prev.scope || "global",
+              scope: target.scope,
             });
           }
         }
@@ -483,14 +665,26 @@ function skillLearningExtension(pi) {
 
   pi.on("tool_call", (event, ctx) => {
     const input = event && (event.input !== undefined ? event.input : event.args ?? event.arguments);
-    if (isBlockedSkillsWrite(event && event.toolName, input, (ctx && ctx.cwd) || turn.cwd)) {
-      return {
-        block: true,
-        reason:
-          "Do not Write/Edit/Bash into ~/.agents/skills. Create or patch skills only with skill_manage. Thin drafts are rejected by that tool.",
-      };
+    const cwd = (ctx && ctx.cwd) || turn.cwd;
+    const toolName = event && event.toolName;
+    const roots = guardedRoots(cwd);
+    const hit = findBlockedSkillsWrite(toolName, input, cwd, { roots });
+    if (!hit) return undefined;
+    const rootLabel = hit.root || roots[0] || "";
+    try {
+      // 复盘时能直接看到“哪个工具想写哪条受保护路径”，不用回翻会话。
+      if (hit.root) logEnqueue(hit.root, `blocked-write tool=${toolName || "unknown"} path=${hit.path}`);
+    } catch {
+      /* ignore */
     }
-    return undefined;
+    const skillName = skillNameFromPath(hit.path);
+    const next = skillName
+      ? `use skill_manage action=patch name=${skillName} with old_string/new_string (unmanaged: action=adopt name=${skillName} first, or patch with adopt: true)`
+      : `use skill_manage action=create|patch|write_file under ${rootLabel}`;
+    return {
+      block: true,
+      reason: `skills-write blocked: ${toolName || "tool"} cannot write ${hit.path} (protected skill root: ${rootLabel}). Instead ${next}. Read the target SKILL.md in this turn before patching.`,
+    };
   });
 
   pi.registerCommand("learn", {
@@ -516,12 +710,13 @@ function skillLearningExtension(pi) {
   pi.on("before_agent_start", async (event, ctx) => {
     resetTurn(ctx);
     try {
-      const cfg = store.loadEffectiveConfig(currentRoot(ctx && ctx.cwd));
+      const root = currentRoot(ctx && ctx.cwd);
+      const cfg = store.loadEffectiveConfig(root);
       const basePrompt = event && typeof event.systemPrompt === "string" ? event.systemPrompt : "";
       const systemPrompt = await compose.applyFragmentAsync(
         basePrompt,
         PLUGIN_ID,
-        cfg.enabled ? prompts.NUDGE : "",
+        cfg.enabled ? prompts.buildNudge(root) : "",
       );
       return { systemPrompt };
     } catch (err) {

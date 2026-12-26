@@ -2,6 +2,7 @@
 
 const os = require("node:os");
 const path = require("node:path");
+const { isInside, normalizePath } = require("./scope-paths.js");
 
 const PATH_FIELDS = ["path", "file_path", "filePath", "destination", "dest", "target", "new_path", "newPath"];
 const VALUE_OPTIONS = new Set([
@@ -18,9 +19,10 @@ const WRITE_COMMANDS = new Map([
   ["move-item", "move"], ["move", "move"], ["mv", "move"], ["rename-item", "move"], ["ren", "move"],
 ]);
 const LOCATION_COMMANDS = new Set(["cd", "chdir", "set-location", "sl", "pushd", "push-location"]);
+const SKILL_PATH_SHAPE = /(?:^|\/)\.agents\/skills(?:\/|$)/i;
 
 function resolveTarget(value, state) {
-  let target = String(value || "").replace(/^(["'])(.*)\1$/, "$2");
+  let target = String(value || "").replace(/^([\"'])(.*)\1$/, "$2");
   target = target.replace(/\$(?:\{env:([^}]+)\}|env:([\w]+))/gi, (all, a, b) => process.env[a || b] || all);
   target = target.replace(/\$(?:\{([\w]+)\}|([\w]+))/g, (all, a, b) => state.variables.get((a || b).toLowerCase()) ?? process.env[a || b] ?? all);
   target = target.replace(/\\/g, "/");
@@ -29,8 +31,31 @@ function resolveTarget(value, state) {
   return path.posix.normalize(target);
 }
 
-function isSkillsTarget(value, state) {
-  return typeof value === "string" && /(?:^|\/)\.agents\/skills(?:\/|$)/i.test(resolveTarget(value, state));
+/**
+ * 目标是否落在受保护的技能根内。
+ * 传了 roots 就只认这些根（全局 root + 当前项目 root）；没传时退回旧的路径形状判定。
+ * 返回命中的 { path, root }，未命中返回 null。
+ */
+function targetMatch(value, state) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const resolved = resolveTarget(value, state);
+  if (!resolved) return null;
+  const roots = state.roots || [];
+  if (!roots.length) {
+    return SKILL_PATH_SHAPE.test(resolved) ? { path: resolved, root: "" } : null;
+  }
+  for (const root of roots) {
+    if (root && isInside(root, resolved)) return { path: resolved, root };
+  }
+  return null;
+}
+
+function firstTargetMatch(values, state) {
+  for (const value of values) {
+    const match = targetMatch(value, state);
+    if (match) return match;
+  }
+  return null;
 }
 
 // 只拆分引号外的命令边界和重定向，正文中的 > 和路径不作为操作符。
@@ -128,27 +153,32 @@ function commandArguments(words, targetOptions) {
   return { named, positional, name, hasSource };
 }
 
-function statementWrites(tokens, state) {
+function statementWriteMatch(tokens, state) {
   const words = [];
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (token.kind !== "redirect") {
       words.push(token.value);
     } else if (!/&(?:\d+|-)$/.test(token.value) && tokens[i + 1]?.kind === "word") {
-      if (isSkillsTarget(tokens[++i].value, state)) return true;
+      const match = targetMatch(tokens[++i].value, state);
+      if (match) return match;
     }
   }
-  if (!words.length) return false;
+  if (!words.length) return null;
   const assignment = words.join(" ").match(/^\$?([a-z_]\w*)\s*=\s*(.+)$/i);
   if (assignment) {
     state.variables.set(assignment[1].toLowerCase(), resolveTarget(assignment[2], { ...state, cwd: "" }));
-    return false;
+    return null;
   }
   const command = words[0].replace(/\\/g, "/").split("/").pop().toLowerCase();
   const location = LOCATION_COMMANDS.has(command);
   const mode = WRITE_COMMANDS.get(command);
-  if (!location && !mode) return false;
-  if (mode === "move") return words.slice(1).some((word) => isSkillsTarget(word, state));
+  if (!location && !mode) return null;
+  if (mode === "move") {
+    // 源路径与目标路径都可能落在技能根内（移动走/移入都要拦）
+    const moved = firstTargetMatch(words.slice(1), state);
+    return moved || null;
+  }
   const targetOptions = new Set(mode === "last"
     ? ["-destination", "--target-directory", "-t"]
     : ["-path", "-literalpath", "-filepath"]);
@@ -161,43 +191,77 @@ function statementWrites(tokens, state) {
   }
   if (location) {
     if (targets.length) state.cwd = resolveTarget(targets[0], state);
-    return false;
+    return null;
   }
   if ((command === "new-item" || command === "ni") && args.name) {
     targets = targets.map((target) => `${target}/${args.name}`);
   }
-  return targets.some((target) => isSkillsTarget(target, state));
+  return firstTargetMatch(targets, state);
 }
 
-function shellWrites(command, state) {
+function shellWriteMatch(command, state) {
   let statement = [];
   for (const token of shellTokens(command)) {
     if (token.kind === "boundary") {
-      if (statementWrites(statement, state)) return true;
+      const match = statementWriteMatch(statement, state);
+      if (match) return match;
       statement = [];
     } else {
       statement.push(token);
     }
   }
-  return statementWrites(statement, state);
+  return statementWriteMatch(statement, state);
 }
 
-function isBlockedSkillsWrite(toolName, input, cwd) {
+function normalizeRoots(roots) {
+  if (!Array.isArray(roots)) return [];
+  const list = [];
+  const seen = new Set();
+  for (const root of roots) {
+    const normalized = normalizePath(root);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    list.push(normalized);
+  }
+  return list;
+}
+
+/**
+ * 找出被守卫拦下的技能写入。
+ * options.roots 是当前会话受保护的技能根；不传时退回旧的“任意 .agents/skills”判定。
+ * 返回 { tool, path, root }，未命中返回 null。
+ */
+function findBlockedSkillsWrite(toolName, input, cwd, options) {
   const name = String(toolName || "").toLowerCase();
-  if (["skill_manage", "read", "grep", "glob"].includes(name)) return false;
-  const state = { cwd: String(cwd || "").replace(/\\/g, "/"), variables: new Map() };
+  if (["skill_manage", "read", "grep", "glob"].includes(name)) return null;
+  const state = {
+    cwd: String(cwd || "").replace(/\\/g, "/"),
+    variables: new Map(),
+    roots: normalizeRoots(options && options.roots),
+  };
+  const tool = String(toolName || "");
   if (name === "bash" || name === "shell") {
     const command = typeof input === "string" ? input : input?.command ?? input?.cmd ?? input?.script;
-    return typeof command === "string" && shellWrites(command, state);
+    if (typeof command !== "string") return null;
+    const match = shellWriteMatch(command, state);
+    return match ? { tool, path: match.path, root: match.root } : null;
   }
-  if (!input || typeof input !== "object") return false;
-  if (PATH_FIELDS.some((key) => isSkillsTarget(input[key], state))) return true;
+  if (!input || typeof input !== "object") return null;
+  for (const key of PATH_FIELDS) {
+    const match = targetMatch(input[key], state);
+    if (match) return { tool, path: match.path, root: match.root };
+  }
   if (name === "edit" && typeof input.ops === "string") {
-    for (const match of input.ops.matchAll(/^MV[ \t]+([^\r\n]+)/gm)) {
-      if (isSkillsTarget(match[1].trim(), state)) return true;
+    for (const hit of input.ops.matchAll(/^MV[ \t]+([^\r\n]+)/gm)) {
+      const match = targetMatch(hit[1].trim(), state);
+      if (match) return { tool, path: match.path, root: match.root };
     }
   }
-  return false;
+  return null;
 }
 
-module.exports = { isBlockedSkillsWrite };
+function isBlockedSkillsWrite(toolName, input, cwd, options) {
+  return Boolean(findBlockedSkillsWrite(toolName, input, cwd, options));
+}
+
+module.exports = { isBlockedSkillsWrite, findBlockedSkillsWrite };

@@ -338,16 +338,32 @@ test("读了另一个作用域的同名技能不能 patch 当前作用域的技�
 
   await host.emit("before_agent_start", { systemPrompt: "base prompt" });
   await host.toolCall("Read", "r1", { path: projectFile }, { content: [{ type: "text", text: "project copy" }] });
-  const res = await host.tool().execute("p1", {
+  // 显式指定 scope=global：加载的是项目副本，读前写必须拦住，全局技能不能被改写
+  const scoped = await host.tool().execute("p1", {
+    action: "patch",
+    name: "deploy-staging",
+    old_string: "HTTP 200",
+    new_string: "HTTP 204",
+    scope: "global",
+  });
+  const scopedPayload = textPayload(scoped);
+  assert.equal(scopedPayload.ok, false);
+  assert.equal(scopedPayload.code, "READ_BEFORE_WRITE");
+  assert.match(scopedPayload.error, /read-before-write/);
+  assert.equal(host.store.fileDigest(created.path), globalBefore, "全局技能不能被项目副本的加载证据改写");
+
+  // 不给 scope 时按技能实际位置解析到项目副本；项目副本未托管，返回 NOT_MANAGED 而不是乱写
+  const auto = await host.tool().execute("p2", {
     action: "patch",
     name: "deploy-staging",
     old_string: "HTTP 200",
     new_string: "HTTP 204",
   });
-  const payload = textPayload(res);
-  assert.equal(payload.ok, false);
-  assert.match(payload.error, /read-before-write/);
-  assert.equal(host.store.fileDigest(created.path), globalBefore, "全局技能不能被项目副本的加载证据改写");
+  const autoPayload = textPayload(auto);
+  assert.equal(autoPayload.ok, false);
+  assert.equal(autoPayload.code, "NOT_MANAGED");
+  assert.equal(autoPayload.scope, "project");
+  assert.equal(autoPayload.next.action, "adopt");
   assert.equal(host.store.fileDigest(projectFile), projectBefore);
 });
 

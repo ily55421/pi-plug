@@ -99,7 +99,6 @@ test("重定向和常见写命令实际写入技能目录时仍阻断", async (t
     `node check.mjs 2> "${guardedFile}"`,
     `node check.mjs &> "${guardedFile}"`,
     `echo text > ${guardedDir}/SKILL.md`,
-    `echo text > "E:\\repo\\${guardedDir.replaceAll("/", "\\")}\\SKILL.md"`,
     `Set-Content -Path "${guardedFile}" -Value text`,
     `Set-Content -Value text -LiteralPath "${guardedFile}"`,
     `Set-Content -Path:"${guardedFile}" -Value text`,
@@ -131,6 +130,30 @@ test("重定向和常见写命令实际写入技能目录时仍阻断", async (t
       assert.match(result.reason, /skill_manage/);
     });
   }
+});
+
+test("守卫只拦受保护的技能根，并把命中信息写进 enqueue.log", (t) => {
+  const guard = toolGuard(t);
+  const home = os.homedir();
+  const globalRoot = path.join(home, ".agents", "skills");
+  const windowsFile = `E:\\repo\\${guardedDir.replaceAll("/", "\\")}\\SKILL.md`;
+  // cwd 在这个项目里时，Windows 绝对路径同样落在受保护 root 内
+  assert.equal(guard("Bash", { command: `echo text > "${windowsFile}"` }, { cwd: "E:/repo" })?.block, true);
+  // 别的项目的 .agents/skills 不在受保护 root 内：不再按路径形状误伤
+  assert.equal(guard("Write", { path: "E:/other-project/.agents/skills/release/SKILL.md" }), undefined);
+  const blocked = guard("Edit", { path: guardedFile });
+  assert.equal(blocked?.block, true);
+  assert.match(blocked.reason, /skills-write blocked/);
+  assert.match(blocked.reason, /release\/SKILL\.md/);
+  assert.match(blocked.reason, /protected skill root/);
+  assert.match(blocked.reason, /action=patch name=release/);
+  assert.match(blocked.reason, /adopt: true/);
+  const homeBlocked = guard("Write", { path: homeGuardedFile });
+  assert.equal(homeBlocked?.block, true);
+  assert.match(homeBlocked.reason, /protected skill root: /);
+  const log = fs.readFileSync(path.join(globalRoot, ".skill-learning", "enqueue.log"), "utf8");
+  assert.match(log, /blocked-write tool=Write/);
+  assert.match(log, /release\/SKILL\.md/);
 });
 
 test("文件路径、别名、重命名目标和当前目录的保护", (t) => {

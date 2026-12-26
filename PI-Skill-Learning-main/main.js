@@ -12,8 +12,19 @@ const path = require("node:path");
 const store = require("./src/skill-store.js");
 const prompts = require("./src/review-prompt.js");
 const apply = require("./src/review-apply.js");
+const scopePaths = require("./src/scope-paths.js");
 
-const PLUGIN_VERSION = "0.3.6";
+const PLUGIN_VERSION = "0.3.7";
+
+/** 工作区可能是项目子目录：解析到含 .agents/skills 或 .git 的项目根，和 agent 端用同一个 root。 */
+function projectDirFor(workspace) {
+  if (!workspace) return workspace;
+  try {
+    return scopePaths.findProjectRoot(workspace, { home: store.homedir() });
+  } catch {
+    return workspace;
+  }
+}
 
 let pollTimer;
 let running = false;
@@ -54,7 +65,7 @@ function rootForJob(job, file) {
   }
   if (fromQueue) return fromQueue;
   const cfg = store.loadConfig(globalRoot());
-  return store.learnedRoot(cfg, job && job.workspace);
+  return store.learnedRoot(cfg, projectDirFor(job && job.workspace));
 }
 /**
  * 把认领文件名还原成逻辑任务名：去掉 `.claimed-<pid>-<rand>` 段。
@@ -774,7 +785,7 @@ async function activeRoot() {
     try {
       const ws = await pi.workspace.get();
       if (ws && ws.path) {
-        const root = store.learnedRoot(cfg, ws.path);
+        const root = store.learnedRoot(cfg, projectDirFor(ws.path));
         if (!store.samePath(root, gRoot)) return { root, scope: "project", cfg };
       }
     } catch {
@@ -1007,7 +1018,7 @@ async function pollQueue() {
     if (cfg.scope === "project") {
       try {
         const ws = pi.workspace && typeof pi.workspace.get === "function" ? await pi.workspace.get() : null;
-        if (ws && ws.path) roots.add(store.learnedRoot(cfg, ws.path));
+        if (ws && ws.path) roots.add(store.learnedRoot(cfg, projectDirFor(ws.path)));
       } catch {
         /* no workspace */
       }

@@ -4,8 +4,15 @@ PI-Desktop 插件。做完一轮，把还能再用的流程写成 SKILL.md。长
 
 ## 安装
 
-须用 **0.3.6** 的 `.piplug`。导入后彻底退出 PI（含托盘）再开。
+须用 **0.3.7** 的 `.piplug`。导入后彻底退出 PI（含托盘）再开。
 
+
+## 0.3.7 项目技能可写：root 按实际位置解析，守卫按受保护根判定
+
+- **root 按技能实际位置解析**：`skill_manage` 新增 `scope`（`auto`/`global`/`project`，默认 `auto`），顺序为：本轮加载过的文件所在根 → 向上找 `.agents/skills` 或 `.git` 得到的项目根 → 配置 root → 全局 root。`scope=project` 时 root 不再跟着子目录会话漂移；agent 端与 `main.js` 的队列根共用同一套解析。
+- **未托管不再死路**：`patch`/`write_file` 遇到未托管技能返回 `code=NOT_MANAGED`、目标路径、摘要与 `next.action=adopt`；传 `adopt: true` 可一次调用完成接管与修改。读前写失败返回 `code=READ_BEFORE_WRITE`（同时给出加载路径、目标文件与下一步），技能不存在返回 `code=SKILL_NOT_FOUND`。
+- **守卫按受保护 root 判定**：只阻断全局 root 与当前项目 `.agents/skills` 内的 Edit/Write/Bash，别的项目的 `.agents/skills` 与普通仓库文件不再误伤；block 理由带被拦路径、受保护 root 和应使用的 `skill_manage` 参数（含 `adopt: true`），并记入 `<root>/.skill-learning/enqueue.log`。
+- **提示与描述对齐实际 root**：tool description 与 NUDGE 不再只写 `~/.agents/skills`，`before_agent_start` 会附上当前会话生效的技能根。
 ## 0.3.6 修复创建回滚后的 usage 状态
 
 - `createSkill()` 失锁回滚时同步检查并恢复 `SKILL.md` 与 `usage.json`；后继进程已提交时保留后继数据。

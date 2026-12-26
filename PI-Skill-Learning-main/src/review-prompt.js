@@ -31,14 +31,15 @@ Durability (a learned skill must survive environment changes):
 
 const NUDGE = `
 ## Skill learning
-You have a \`skill_manage\` tool that writes SKILL.md as a direct child of ~/.agents/skills/<name>/ so Settings → Skills can list it.
+You have a \`skill_manage\` tool that writes SKILL.md as a direct child of the active skill root (~/.agents/skills/<name>/ for global scope, <project>/.agents/skills/<name>/ for project scope) so Settings → Skills can list it. scope=auto resolves the root where the skill actually lives.
 
 When to save: a non-trivial reusable workflow, a user correction, or a missing step in a skill you used.
 When not to: one-off Q&A, unresolved failures, "tool X is broken", or content that already lives in a user-authored skill.
 
 How:
 - If skill_manage is missing from the tool list, activate it via ToolSearch.
-- Never Write/Edit/Bash a SKILL.md under ~/.agents/skills. That path is blocked; only skill_manage may write there.
+- Never Write/Edit/Bash a SKILL.md under the active skill root. That path is blocked; only skill_manage may write there.
+- Unmanaged skill? skill_manage returns code=NOT_MANAGED with the next step: run action=adopt name=<name> first, or repeat patch with adopt: true.
 - Prefer patch. Read the existing SKILL.md first (read-before-write is enforced).
 - create is REJECTED if the body is a thin summary. You must include When to Use, Procedure (verbatim commands), Pitfalls, and Verification.
 - Names: class-level lowercase-hyphenated. Agent mode only.
@@ -46,6 +47,17 @@ How:
 
 ${AUTHORING}
 `.trim();
+
+/**
+ * 把当前会话实际生效的技能根写进提示：scope=project 时只说 ~/.agents/skills 会误导。
+ * 没有 root 时退回基础 NUDGE。
+ */
+function buildNudge(root) {
+  const active = String(root || "").trim();
+  if (!active) return NUDGE;
+  const posix = active.replace(/\\/g, "/").replace(/\/+$/, "");
+  return `${NUDGE}\n\nActive skill root in this session: ${posix}/<name>/SKILL.md (skill_manage scope=auto resolves it).`;
+}
 
 const LEARN_PREFIX = `[skill-learning /learn]
 The user wants you to distill a reusable skill from what they described below.
@@ -258,6 +270,7 @@ module.exports = {
   AUTHORING,
   DURABILITY,
   NUDGE,
+  buildNudge,
   LEARN_PREFIX,
   REVIEW_SYSTEM,
   REPAIR_SYSTEM,

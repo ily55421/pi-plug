@@ -1,5 +1,18 @@
 # 更新日志
 
+## 0.3.7
+
+### 修复
+
+- **作用域按技能实际位置解析**：新增 `src/scope-paths.js`（`findProjectRoot`、`resolveSkillRoot`、`protectedRoots`）。`skill_manage` 增加 `scope`（`auto`/`global`/`project`，默认 `auto`），解析顺序：本轮加载过的文件所在根 → 向上找 `.agents/skills` 或 `.git` 得到的项目根 → 配置 root → 全局 root；`currentRoot()`、`resolveSkillPath()` 与 `main.js` 的队列根改用项目根，子目录会话不再把 root 解析到 `<子目录>/.agents/skills`。
+- **未托管可自愈**：`patch`/`write_file` 遇到未托管技能返回 `code=NOT_MANAGED`、目标路径、摘要与 `next.action=adopt`，并支持 `adopt: true` 一次调用完成接管与修改；读前写失败返回 `code=READ_BEFORE_WRITE`（带 `loadedPath`/`targetFile`/`next`），技能不存在返回 `code=SKILL_NOT_FOUND`。
+- **写守卫按受保护 root 判定**：`findBlockedSkillsWrite()` 返回命中的 `{ tool, path, root }`，只在全局 root 与当前项目 `.agents/skills` 内阻断 Edit/Write/Bash，别的项目的 `.agents/skills` 与普通仓库文件不再被路径形状误伤；block 理由写出被拦路径、受保护 root 与应使用的 `skill_manage` 参数（含 `adopt: true`），并记入 `<root>/.skill-learning/enqueue.log`。
+- **提示对齐实际 root**：新增 `buildNudge(root)`，`before_agent_start` 附上当前会话生效的技能根；tool description、`skills/skill-learning.md`、manifest safetyNotes 同步说明双作用域、`scope` 与 `adopt: true`。
+
+### 验证
+
+- `node --test`（CommonJS 副本）：174 个测试全部通过（新增 `src/scope-paths.test.js`、守卫作用域用例、`adopt: true` 与 `READ_BEFORE_WRITE` 用例）。
+- `PluginCheck` 通过；`PluginPack` 生成 `cn.star.skill-learning-0.3.7.piplug`。
 ## 0.3.6
 
 ### 修复
