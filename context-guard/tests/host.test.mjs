@@ -269,3 +269,55 @@ test("手动新建继续会话：走官方 session/create 与 agent/prompt，切
     assert.equal(seen.some(call => call.operation === "agent/compact"), false);
   } finally { pi.desktop.invoke = oldInvoke; active = oldActive; stored = { ...DEFAULTS }; }
 });
+
+test("多主模型保存时逐项校验目录，缺一项即整体拒绝", async () => {
+  const payload = { ...DEFAULTS, enabled: true, sourceProvider: "", sourceModelId: "", sourceModels: "source::model\nsummary::model" };
+  const missing = await host.onPanelInvoke("guard.save", { ...payload, sourceModels: "source::model\nghost::gone" });
+  assert.equal(missing.ok, false);
+  assert.match(missing.message, /ghost \/ gone/);
+  assert.notEqual(stored.sourceModels, "source::model\nghost::gone");
+  const saved = await host.onPanelInvoke("guard.save", payload);
+  assert.equal(saved.ok, true);
+  assert.equal(saved.settings.sourceModels, "source::model\nsummary::model");
+});
+
+test("交接模式模型保存同样逐项校验目录", async () => {
+  stored = { ...DEFAULTS };
+  const payload = { ...DEFAULTS, enabled: true, sourceModels: "source::model" };
+  const missing = await host.onPanelInvoke("guard.save", { ...payload, handoffModels: "source::model\nghost::gone" });
+  assert.equal(missing.ok, false); assert.match(missing.message, /ghost \/ gone/);
+  assert.notEqual(stored.handoffModels, "source::model\nghost::gone");
+  const saved = await host.onPanelInvoke("guard.save", { ...payload, handoffModels: "source::model" });
+  assert.equal(saved.ok, true); assert.equal(saved.settings.handoffModels, "source::model");
+});
+
+test("交接模式模型：手动压缩被拒绝，手动新建继续会话带 handoff 原因并重建基线", async () => {
+  const { RUNTIME_VERSION } = require("../config.cjs");
+  const oldInvoke = pi.desktop.invoke; const oldActive = active; const seen = [];
+  active = "handoff-mode-src";
+  stored = { ...DEFAULTS, enabled: true, sourceModels: "source::model", handoffModels: "source::model", threshold: 2 };
+  try {
+    pi.desktop.invoke = async request => {
+      seen.push(request);
+      if (request.operation === "session/list") return { sessions: [{ id: active, title: "长任务", mode: "agent", projectPath: "E:\\repo", providerId: "source", modelId: "model" }] };
+      if (request.operation === "agent/getStatus") return { status: { isRunning: false } };
+      if (request.operation === "session/create") return { session: { id: "handoff-dst" } };
+      if (request.operation === "session/open") return { ok: true };
+      if (request.operation === "agent/prompt") return { accepted: true };
+      throw new Error(`unexpected ${request.operation}`);
+    };
+    await writeFile(join(dir, host.statusName(active)), JSON.stringify({ schemaVersion: 2, runtimeVersion: RUNTIME_VERSION, compressionMode: "system", sessionId: active,
+      model: { provider: "custom", id: "model", api: "openai-responses" }, requestSerial: 5, checkpointSerial: 0,
+      contextUsage: { percent: 82 }, contextObservedAt: Date.now() }));
+    const refused = await host.onPanelInvoke("guard.compact", { sessionId: active });
+    assert.equal(refused.ok, false); assert.equal(refused.code, "HANDOFF_ONLY");
+    assert.equal(seen.some(call => call.operation === "agent/compact"), false, "交接模式绝不调用宿主摘要压缩");
+    const handed = await host.onPanelInvoke("guard.handoff", { sessionId: active });
+    assert.equal(handed.ok, true); assert.equal(handed.sessionId, "handoff-dst");
+    const prompt = seen.find(call => call.operation === "agent/prompt");
+    assert.match(prompt.args[0].content, /拒绝无工具请求/);
+    const control = JSON.parse(await readFile(join(dir, host.controlName(active)), "utf8"));
+    assert.ok(control.handoffAt > 0); assert.equal(control.baseSerial, 5); assert.equal(control.handoffPercent, 82);
+    assert.equal(handed.runtime.phase, "handedOff"); assert.equal(handed.runtime.handoffMode, true);
+  } finally { pi.desktop.invoke = oldInvoke; active = oldActive; stored = { ...DEFAULTS }; }
+});

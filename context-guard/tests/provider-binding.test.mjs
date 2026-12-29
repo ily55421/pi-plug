@@ -135,3 +135,38 @@ test("忙碌会话的后端状态也必须先反映不匹配或身份未知", as
     assert.equal(status.phase, providerId ? "notMatched" : "waitingIdentity"); assert.equal(status.running, true);
   }
 });
+
+test("多主模型规则会发布列表中每个模型的身份，列表外的模型不参与", async () => {
+  let written;
+  const rule = { ...config.DEFAULTS, enabled: true, sourceModels: `${SERVICE}::${rawModel.id}\n${OTHER}::other-model` };
+  const resolver = createBindingResolver({ getSettings: () => rule, now: () => 1000,
+    invoke: async () => ({ sessions: [
+      { id: "s1", providerId: SERVICE, modelId: rawModel.id },
+      { id: "s2", providerId: OTHER, modelId: "other-model" },
+      { id: "s3", providerId: SERVICE, modelId: "unrelated" }] }),
+    writeBindings: async value => { written = value; } });
+  await resolver.refresh();
+  assert.equal(written.records[bindingKey("s1")].providerId, SERVICE);
+  assert.equal(written.records[bindingKey("s2")].providerId, OTHER);
+  assert.equal(written.records[bindingKey("s3")], undefined);
+  assert.equal(config.matches(bindModel(rawModel, "s1", resolver.get("s1"), 1000), rule), true);
+  const other = { provider: "custom", id: "other-model", api: "openai-responses" };
+  assert.equal(config.matches(bindModel(other, "s2", resolver.get("s2"), 1000), rule), true);
+  // 列表里没有的模型 ID 仍然明确报未匹配，而不是“所有模型”。
+  assert.equal(matchingIssue({ provider: "custom", id: "unrelated" }, rule).phase, "notMatched");
+  assert.equal(matchingIssue(bindModel(rawModel, "s1", resolver.get("s1"), 1000), rule), null);
+});
+test("只配置交接模式模型时也会发布身份，用来区分 handoff 与其他服务同名模型", async () => {
+  let written;
+  const rule = { ...config.DEFAULTS, enabled: true, handoffModels: `${SERVICE}::${rawModel.id}` };
+  const resolver = createBindingResolver({ getSettings: () => rule, now: () => 1000,
+    invoke: async () => ({ sessions: [
+      { id: "s1", providerId: SERVICE, modelId: rawModel.id },
+      { id: "s2", providerId: OTHER, modelId: rawModel.id }] }),
+    writeBindings: async value => { written = value; } });
+  await resolver.refresh();
+  assert.equal(written.records[bindingKey("s1")].providerId, SERVICE);
+  assert.equal(written.records[bindingKey("s2")].providerId, OTHER);
+  assert.equal(config.handoffMode(bindModel(rawModel, "s1", resolver.get("s1"), 1000), rule), "handoff");
+  assert.equal(config.handoffMode(bindModel(rawModel, "s2", resolver.get("s2"), 1000), rule), "none");
+});

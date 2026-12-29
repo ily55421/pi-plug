@@ -21,7 +21,12 @@
     brand: "Context Guard", title: "Keep the conversation going.", intro: "Manage automatic compaction rules, inspect the current session, and compact manually from the right work panel.",
     disabled: "Disabled", enabled: "Enabled", rules: "Continuation rules", precision: "Off by default. In system mode, context percentage triggers compaction for every main model; selecting a model only scopes request-count triggers.",
     mode: "Compression mode", systemMode: "Built-in system compaction", dedicatedMode: "Dedicated summary model (advanced)",
-    mainModel: "Main model", allModels: "All main models (system mode)", choose: "Select a configured model", allModelsHint: "Use system compaction with any current main model.", protocol: "Main model API protocol",
+    mainModel: "Main models", allModels: "All main models (system mode)", choose: "Select a configured model", choosePicker: "Choose a model to add", removeModel: "Remove", allModelsHint: "Use system compaction with any current main model.", protocol: "Main model API protocol",
+    sourceMultiHint: "Pick a model in the dropdown to add it to the cells above; add as many as you need and remove any with ×. Leave it empty to cover every main model in system mode. Any match triggers request-count compaction.",
+    sourceCount: "{count} main model(s) added; any match triggers request-count compaction.", sourceLimit: "Up to 24 main models.", chooseMainModel: "Advanced mode needs at least one main model.",
+    handoffModelsHint: "Click the Handoff toggle inside a main-model cell to switch modes: providers like this reject tool-less summary requests, so the plugin stops compacting and instead creates a continuation session at the request or context threshold.", handoffBadge: "Handoff", handoffEnable: "Enable handoff mode for", handoffDisable: "Disable handoff mode for",
+    handoffOnTitle: "Handoff mode: no summary compaction; at the threshold a continuation session is created. Click to turn off.", handoffOffTitle: "Handoff mode off: host summary compaction applies. Click to turn on for providers that reject tool-less requests.", handoffCount: "{count} in handoff mode",
+    handoffNoCompactHint: "This model's provider rejects tool-less summary requests, so compaction cannot work. A continuation session is created at the threshold; you can also click Create continuation session.", handoffReady: "Handoff mode", handoffDue: "Handoff due", handoffBlocked: "Handoff disabled",
     protocolHint: "Optional note only. The host may choose a different runtime API identifier; it does not affect automatic compaction.", compressionModel: "Compression model",
     compressionHint: "Advanced mode requires the full native SDK and a main model, API protocol and summary model. Use system mode in regular PI-Desktop. Summaries incur normal model usage.",
     threshold: "Compress at request", thresholdHint: "The default is request 90, before the next model call. Leave headroom before the 100-request limit.", rounds: "requests", contextThreshold: "Context usage trigger", contextUsage: "Context usage", contextHint: "When the configured percentage is reached, system compaction applies to any main model; model selection only scopes the request-count rule.",
@@ -45,7 +50,12 @@
     historyTitle: "History index and full-text search", historyHint: "Uses a private SQLite index. Search and expand are on demand; old conversation text is never injected into the system prompt.", historyPlaceholder: "Search past conversations, files or decisions", searchHistory: "Search", historyEnable: "Enable local history index and on-demand search", historyEnableHint: "Off by default. Saves bounded messages and tool results locally; search and record-ID expansion are read-only and do not inject history automatically.", noHistory: "No matching history", historyCount: "{records} records · {directories} directories", expandHistory: "Expand original", collapseHistory: "Collapse", loadingHistory: "Loading…",
   };
   const zh = {
-    enabled: "已启用", disabled: "未启用", allModelsHint: "不限定主模型，使用当前会话的系统压缩。", preview: "当前为界面预览。请在 PI-Desktop 中打开本插件以配置规则和操作当前会话。",
+    enabled: "已启用", disabled: "未启用", allModelsHint: "不限定主模型，使用当前会话的系统压缩。", choose: "选择已配置的模型", choosePicker: "选择模型加入列表", removeModel: "移除", preview: "当前为界面预览。请在 PI-Desktop 中打开本插件以配置规则和操作当前会话。",
+    sourceMultiHint: "用下拉选择模型加入上方单元格，可重复添加多个；点单元格里的 × 可移除。留空表示所有主模型（系统模式），任意一项匹配都会触发轮次压缩。",
+    sourceCount: "已加入 {count} 个主模型；任意一个匹配即按轮次阈值压缩。", sourceLimit: "最多 24 个主模型。", chooseMainModel: "高级模式请至少选择一个主模型。",
+    handoffModelsHint: "点主模型单元格里的“交接”开关可切换交接模式：这类提供方会拒绝无工具摘要请求（系统摘要压缩必然失败），插件不再调用压缩，达到轮次或占用率阈值后新建继续会话并交接。", handoffBadge: "交接", handoffEnable: "为以下模型开启交接模式：", handoffDisable: "关闭以下模型的交接模式：",
+    handoffOnTitle: "交接模式已开启：不做摘要压缩，达到阈值后新建继续会话交接。点击关闭。", handoffOffTitle: "交接模式未开启：按系统摘要压缩规则处理。若该提供方拒绝无工具请求，点此开启交接。", handoffCount: "{count} 个交接模式",
+    handoffNoCompactHint: "该模型提供方拒绝无工具摘要请求，摘要压缩必然失败；达到阈值后会新建继续会话并交接，也可点“新建继续会话”。", handoffReady: "交接模式", handoffDue: "等待交接", handoffBlocked: "交接已关闭",
     changed: "有未保存的更改", saved: "已保存 · 运行状态以会话事件为准", saving: "保存中…", localOnly: "配置仅保存在本机", refresh: "刷新状态（保留未保存配置）", retry: "重试加载配置与会话",
     unavailable: "当前不可用", waiting: "等待会话状态", waitingHint: "连接当前会话后显示插件计数。", notMatched: "未匹配规则", ready: "就绪", queued: "压缩已排队", busy: "会话忙碌", compacting: "正在压缩", success: "压缩已完成", cooldown: "自动重试已暂停", error: "操作失败", stopped: "已停止", unsupported: "当前模式不可用",
     reloadRequired: "需重启 Agent 扩展", runtimeVersion: "实际运行扩展", telemetryUpdated: "扩展采样时间", restartHint: "安装新版后请完整退出并重启 PI-Desktop，再继续原会话；只关闭面板不会刷新 Agent 扩展。",
@@ -85,16 +95,150 @@
   }
   function fillSelect(id, selected) {
     const select = $(id);
-    const placeholder = id === "sourceModel" && $("compressionMode").value === "system" ? "allModels" : "choose";
-    select.replaceChildren(new Option(t(placeholder), ""));
+    select.replaceChildren(new Option(t("choose"), ""));
     for (const row of catalog) select.add(new Option(`${row.providerName || row.providerId} / ${row.label || row.modelId}`, identity(row.providerId, row.modelId)));
     if (selected && ![...select.options].some(option => option.value === selected)) select.add(new Option(`${modelParts(selected).join(" / ")} · ${t("unavailable")}`, selected));
     select.value = selected;
   }
-  function refreshOptions() {
-    fillSelect("sourceModel", $("sourceModel").value);
-    fillSelect("compressionModel", $("compressionModel").value);
+  // 与 config.cjs 一致：每行“供应商ID::完整模型ID”；旧的单一主模型字段自动并入列表。
+  function parseSourceModels(value) {
+    const entries = [];
+    if (typeof value !== "string" || !value.trim()) return entries;
+    for (const line of value.split(/\r?\n/)) {
+      const entry = line.trim();
+      if (!entry) continue;
+      const index = entry.indexOf("::");
+      if (index <= 0) continue;
+      const provider = entry.slice(0, index).trim();
+      const modelId = entry.slice(index + 2).trim();
+      if (provider && modelId) entries.push({ provider, modelId });
+    }
+    return entries;
   }
+  function savedSourceEntries(settings) {
+    const entries = parseSourceModels(settings?.sourceModels);
+    const provider = typeof settings?.sourceProvider === "string" ? settings.sourceProvider.trim() : "";
+    const modelId = typeof settings?.sourceModelId === "string" ? settings.sourceModelId.trim() : "";
+    if (provider && modelId && !entries.some(entry => entry.provider === provider && entry.modelId === modelId)) entries.push({ provider, modelId });
+    return entries;
+  }
+  // 已选主模型保存在内存中，单元格（chips）只负责渲染；提交时才转成“供应商::模型ID”多行文本。
+  let selectedSources = [];
+  // 交接模式模型（不做摘要压缩）以主模型单元格里的开关表达，提交为 handoffModels 列表。
+  let handoffKeys = new Set();
+  const SOURCE_LIMIT = 24;
+  const sourceKey = entry => identity(entry.provider, entry.modelId);
+  function normalizeSourceEntries(entries) {
+    const seen = new Set();
+    const result = [];
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      const provider = typeof entry?.provider === "string" ? entry.provider.trim() : "";
+      const modelId = typeof entry?.modelId === "string" ? entry.modelId.trim() : "";
+      if (!provider || !modelId || provider.length > 256 || modelId.length > 256) continue;
+      const key = identity(provider, modelId);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push({ provider, modelId });
+      if (result.length >= SOURCE_LIMIT) break;
+    }
+    return result;
+  }
+  function catalogLabel(entry) {
+    const row = catalog.find(item => item.providerId === entry.provider && item.modelId === entry.modelId);
+    return row ? `${row.providerName || row.providerId} / ${row.label || row.modelId}` : `${entry.provider} / ${entry.modelId} · ${t("unavailable")}`;
+  }
+  function selectedSourceEntries() { return selectedSources; }
+  // 下拉只列出“还没加进单元格”的模型，避免重复添加；选中的模型不再占用下拉位置。
+  function fillSourcePicker() {
+    const select = $("sourceModelPicker");
+    const taken = new Set(selectedSources.map(sourceKey));
+    const options = [new Option(t("choosePicker"), "")];
+    for (const row of catalog) {
+      const value = identity(row.providerId, row.modelId);
+      if (taken.has(value)) continue;
+      options.push(new Option(`${row.providerName || row.providerId} / ${row.label || row.modelId}`, value));
+    }
+    select.replaceChildren(...options);
+    select.value = "";
+  }
+  // 单元格回显：已保存但目录里已删除的模型也保留，并标注不可用，可手动移除。
+  function renderSourceChips() {
+    const box = $("sourceModelChips");
+    const locked = !bridge?.invoke || !initialized || saving;
+    const nodes = selectedSources.map(entry => {
+      const key = sourceKey(entry);
+      const handoff = handoffKeys.has(key);
+      const chip = document.createElement("span");
+      chip.className = handoff ? "chip handoff" : "chip";
+      chip.setAttribute("role", "listitem");
+      const label = document.createElement("span");
+      label.className = "chip-label";
+      label.textContent = catalogLabel(entry);
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "chip-toggle";
+      toggle.textContent = t("handoffBadge");
+      toggle.setAttribute("aria-pressed", String(handoff));
+      toggle.title = t(handoff ? "handoffOnTitle" : "handoffOffTitle");
+      toggle.setAttribute("aria-label", `${t(handoff ? "handoffDisable" : "handoffEnable")} ${entry.provider} / ${entry.modelId}`);
+      toggle.disabled = locked;
+      toggle.addEventListener("click", () => {
+        if (saving || !initialized) return;
+        if (handoffKeys.has(key)) handoffKeys.delete(key);
+        else handoffKeys.add(key);
+        dirty = true;
+        renderOptions();
+        updateControls();
+        renderSaveState();
+      });
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "chip-remove";
+      remove.textContent = "×";
+      remove.disabled = locked;
+      remove.setAttribute("aria-label", `${t("removeModel")} ${entry.provider} / ${entry.modelId}`);
+      remove.addEventListener("click", () => {
+        if (saving || !initialized) return;
+        selectedSources = selectedSources.filter(item => sourceKey(item) !== key);
+        handoffKeys.delete(key);
+        dirty = true;
+        renderOptions();
+        updateControls();
+        renderSaveState();
+      });
+      chip.append(label, toggle, remove);
+      return chip;
+    });
+    if (!nodes.length) {
+      const empty = document.createElement("span");
+      empty.className = "chip-empty";
+      empty.textContent = t($("compressionMode").value === "dedicated" ? "choose" : "allModelsHint");
+      nodes.push(empty);
+    }
+    box.replaceChildren(...nodes);
+  }
+  function sourceDetailText() {
+    if (!selectedSources.length) return t($("compressionMode").value === "dedicated" ? "choose" : "allModelsHint");
+    const count = t("sourceCount").replace("{count}", String(selectedSources.length));
+    const handoff = selectedSources.filter(entry => handoffKeys.has(sourceKey(entry))).length;
+    return handoff ? `${count} · ${t("handoffCount").replace("{count}", String(handoff))}` : count;
+  }
+  function renderOptions() {
+    fillSourcePicker();
+    renderSourceChips();
+    fillSelect("compressionModel", $("compressionModel").value);
+    $("sourceDetail").textContent = sourceDetailText();
+  }
+  function addSourceEntry(value) {
+    const [provider = "", modelId = ""] = modelParts(value);
+    if (!provider || !modelId) return false;
+    const key = identity(provider, modelId);
+    if (selectedSources.some(entry => sourceKey(entry) === key)) return false;
+    if (selectedSources.length >= SOURCE_LIMIT) { notice(t("sourceLimit"), true); return false; }
+    selectedSources = normalizeSourceEntries([...selectedSources, { provider, modelId }]);
+    return true;
+  }
+  function refreshOptions() { renderOptions(); }
   function badge() {
     const enabled = saved?.enabled === true;
     $("savedBadge").textContent = t(enabled ? "enabled" : "disabled");
@@ -117,25 +261,30 @@
   function updateControls() {
     const locked = !bridge?.invoke || !initialized || saving;
     const dedicated = $("compressionMode").value === "dedicated";
-    const selected = Boolean($("sourceModel").value);
+    const selected = selectedSourceEntries();
     for (const field of $("settingsForm").elements) field.disabled = locked;
     $("compressionFields").hidden = !dedicated;
     $("compressionModel").disabled = locked || !dedicated;
-    $("sourceApi").disabled = locked || (!dedicated && !selected);
-    $("sourceModel").required = $("enabled").checked && dedicated;
+    $("sourceApi").disabled = locked || (!dedicated && !selected.length);
+    $("sourceModelPicker").disabled = locked;
+    $("sourceModelPicker").required = false;
+    $("sourceModelPicker").setAttribute("aria-required", String($("enabled").checked && dedicated));
+    for (const button of $("sourceModelChips").querySelectorAll("button")) button.disabled = locked;
     $("sourceApi").required = false;
     $("compressionModel").required = $("enabled").checked && dedicated;
-    $("sourceDetail").textContent = selected ? modelParts($("sourceModel").value).join(" / ") : t(dedicated ? "choose" : "allModelsHint");
+    $("sourceDetail").textContent = sourceDetailText();
     $("refresh").disabled = !bridge?.invoke || snapshotPending || manualRefreshing || compactPending;
     $("refresh").title = $("refresh").ariaLabel = t(initialized ? "refresh" : "retry");
     const phase = currentRuntime.phase;
-    $("compact").disabled = !initialized || !currentRuntime.systemAvailable || !currentRuntime.sessionId || compactPending || ["busy", "compacting"].includes(phase) || currentRuntime.running === true;
+    const handoffMode = currentRuntime.handoffMode === true;
+    $("compact").disabled = !initialized || !currentRuntime.systemAvailable || !currentRuntime.sessionId || compactPending || ["busy", "compacting"].includes(phase) || currentRuntime.running === true || handoffMode;
     $("compact").textContent = t(compactPending ? "compactPending" : "compact");
     let hint = "manualReady";
     if (!bridge?.invoke) hint = "preview";
     else if (!initialized) hint = "loadFirst";
     else if (!currentRuntime.sessionId) hint = "connectSession";
     else if (compactPending || phase === "compacting") hint = "compactingHint";
+    else if (handoffMode) hint = "handoffNoCompactHint";
     else if (phase === "busy" || currentRuntime.running === true) hint = "busyHint";
     else if (!currentRuntime.systemAvailable) hint = currentRuntime.capability === "permissionRequired" ? "permissionHint" : "systemUnavailable";
     $("compactHint").textContent = t(hint);
@@ -154,7 +303,9 @@
     $("sourceApi").value = typeof saved.sourceApi === "string" ? saved.sourceApi : "";
     $("threshold").value = saved.threshold ?? 90;
     $("contextThreshold").value = saved.contextThreshold ?? 80;
-    fillSelect("sourceModel", identity(saved.sourceProvider, saved.sourceModelId));
+    selectedSources = normalizeSourceEntries(savedSourceEntries(saved));
+    handoffKeys = new Set(parseSourceModels(saved.handoffModels).map(entry => sourceKey(entry)));
+    renderOptions();
     fillSelect("compressionModel", identity(saved.compressionProvider, saved.compressionModelId));
     dirty = false;
     badge();
@@ -170,7 +321,7 @@
     const status = currentRuntime;
     const phase = status.phase || "waiting";
     $("phase").textContent = t(phase);
-    $("statusDot").className = `dot ${["error", "cooldown", "unsupported", "reloadRequired", "notMatched", "waitingIdentity"].includes(phase) ? "error" : ["ready", "queued", "success", "compacting", "handedOff"].includes(phase) ? "active" : ""}`;
+    $("statusDot").className = `dot ${["error", "cooldown", "unsupported", "reloadRequired", "notMatched", "waitingIdentity", "handoffBlocked"].includes(phase) ? "error" : ["ready", "queued", "success", "compacting", "handedOff", "handoffReady", "handoffDue"].includes(phase) ? "active" : ""}`;
     $("count").textContent = Number.isInteger(status.count) ? `${status.countExact === false ? "≈" : ""}${status.count}` : "—";
     $("count").title = t("approximate");
     const max = Number.isInteger(status.threshold) ? status.threshold : saved?.threshold || 90;
@@ -269,12 +420,26 @@
   $("historySearch").addEventListener("click", () => { void runHistorySearch(); });
   $("historyQuery").addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); void runHistorySearch(); } });
   $("settingsForm").addEventListener("change", formChanged);
+  // 下拉选中后立即加入单元格，然后清空下拉，保证可以连续添加多个模型。
+  $("sourceModelPicker").addEventListener("change", () => {
+    const value = $("sourceModelPicker").value;
+    if (!value) return;
+    const added = addSourceEntry(value);
+    if (added) { notice(); dirty = true; renderOptions(); updateControls(); renderSaveState(); }
+    $("sourceModelPicker").value = "";
+  });
   $("settingsForm").addEventListener("submit", async event => {
     event.preventDefault();
     if (!bridge?.invoke || !initialized || saving || !$("settingsForm").reportValidity()) return;
-    const [sourceProvider = "", sourceModelId = ""] = modelParts($("sourceModel").value);
+    if ($("compressionMode").value === "dedicated" && !selectedSources.length) {
+      notice(t("chooseMainModel"), true);
+      $("sourceModelPicker").focus();
+      return;
+    }
+    const sourceModels = selectedSources.map(entry => `${entry.provider}::${entry.modelId}`).join("\n");
+    const handoffModels = selectedSources.filter(entry => handoffKeys.has(sourceKey(entry))).map(entry => `${entry.provider}::${entry.modelId}`).join("\n");
     const [compressionProvider = "", compressionModelId = ""] = modelParts($("compressionModel").value);
-    const payload = { enabled: $("enabled").checked, sourceProvider, sourceModelId, sourceApi: $("sourceApi").value.trim(), compressionProvider, compressionModelId,
+    const payload = { enabled: $("enabled").checked, sourceProvider: "", sourceModelId: "", sourceModels, handoffModels, sourceApi: $("sourceApi").value.trim(), compressionProvider, compressionModelId,
       threshold: Number($("threshold").value), contextThreshold: Number($("contextThreshold").value), compressionMode: $("compressionMode").value,
       rescueOnLimit: $("rescueOnLimit").checked, newSessionFallback: $("newSessionFallback").checked, historyIndexEnabled: $("historyIndexEnabled").checked };
     saving = true;

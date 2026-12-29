@@ -2,7 +2,7 @@
 const { readFile, writeFile, mkdir, rename, rm } = require("node:fs/promises");
 const { join } = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
-const { normalize, validate } = require("./config.cjs");
+const { normalize, validate, sourceModelEntries, modelEntries, handoffMode } = require("./config.cjs");
 const historyIndex = require("./history-index.cjs");
 const { HistoryStore } = require("./history-store.cjs");
 const manifest = require("./manifest.json");
@@ -161,15 +161,16 @@ function handoff() {
   });
   return handoffRunner;
 }
+async function readSystemTelemetry(id) {
+  const value = await readJson(statusName(id));
+  if (value.sessionId !== id) return {};
+  const resolver = identities(); await resolver.refresh();
+  return { ...value, model: bindModel(value.model, id, resolver.get(id), Date.now(), value.identityAfter || 0) };
+}
 function system() {
   if (!engine) engine = createSystemEngine({
     getSettings: () => pi.plugin.getSettings(),
-    readTelemetry: async id => {
-      const value = await readJson(statusName(id));
-      if (value.sessionId !== id) return {};
-      const resolver = identities(); await resolver.refresh();
-      return { ...value, model: bindModel(value.model, id, resolver.get(id), Date.now(), value.identityAfter || 0) };
-    },
+    readTelemetry: id => readSystemTelemetry(id),
     readControl: id => readJson(controlName(id)),
     writeControl: (id, value) => writeJson(controlName(id), value),
     getCapabilities: capabilities,
@@ -228,7 +229,11 @@ async function onPanelInvoke(channel, payload) {
     if (channel === "guard.handoff") {
       if (!payload || typeof payload.sessionId !== "string") throw new Error("请刷新并确认目标会话。");
       if (await activeId() !== payload.sessionId) return { ok: false, code: "SESSION_CHANGED", message: "会话已切换，请刷新后再操作；没有新建会话。" };
-      const outcome = await handoff().run(payload.sessionId, { force: true, reason: "limit" });
+      const telemetry = await readSystemTelemetry(payload.sessionId);
+      const reason = handoffMode(telemetry.model, normalize(await pi.plugin.getSettings())) === "handoff" ? "handoff" : "limit";
+      const outcome = await handoff().run(payload.sessionId, { force: true, reason });
+      // 交接成功后同样重建旧会话基线，避免下一次空闲巡检把它判成“又到阈值”再建一个会话。
+      if (outcome?.ok) await system().markHandedOff?.(payload.sessionId, telemetry, outcome);
       system().invalidate?.(payload.sessionId);
       return { ...outcome, runtime: await runtimeStatus() };
     }
@@ -239,12 +244,14 @@ async function onPanelInvoke(channel, payload) {
     if (channel === "guard.save") {
       const settings = validate(payload);
       const operation = writes.then(async () => {
-        const selected = [];
-        if (settings.sourceProvider && settings.sourceModelId) selected.push([settings.sourceProvider, settings.sourceModelId]);
+        const selected = sourceModelEntries(settings).map(entry => [entry.provider, entry.modelId]);
+        // 交接模式模型同样必须在宿主目录中存在，避免保存了拼错的模型 ID 后规则静默失效。
+        for (const entry of modelEntries(settings.handoffModels)) selected.push([entry.provider, entry.modelId]);
         if (settings.compressionMode === "dedicated") selected.push([settings.compressionProvider, settings.compressionModelId]);
         if (settings.enabled && selected.length) {
           const catalog = await models();
-          for (const [provider, model] of selected) if (!catalog.some(row => row.providerId === provider && row.modelId === model)) throw new Error(`模型不可用：${provider} / ${model}。请先在宿主中配置该模型。`);
+          const missing = selected.filter(([provider, model]) => !catalog.some(row => row.providerId === provider && row.modelId === model));
+          if (missing.length) throw new Error(`模型不可用：${missing.map(([provider, model]) => `${provider} / ${model}`).join("、")}。请先在宿主中配置这些模型。`);
         }
         await pi.plugin.setSettings(settings);
         void pollActive();

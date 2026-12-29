@@ -317,3 +317,135 @@ test("协议标识与配置不同仍然触发压缩，复现本轮真实故障",
   await handlers.turn_start({ turnIndex: 1 }, ctx);
   assert.equal(requests.length, 1, "排队后不应重复请求压缩");
 });
+
+// ---- 交接模式：提供方拒绝无工具摘要请求（如 pirten 的 gpt-6.3-astra / gpt-6.2-sol），禁止摘要压缩只做阈值交接 ----
+const HANDOFF_SERVICE = "20e9aa9c-b9d1-4988-a1ac-96131b0eed13";
+const HANDOFF_MODEL = "gpt-6.3-astra";
+const HANDOFF_RULE = `${HANDOFF_SERVICE}::${HANDOFF_MODEL}`;
+function handoffModel(patch = {}) {
+  return { provider: "custom", id: HANDOFF_MODEL, api: "openai-responses", configuredProviderId: HANDOFF_SERVICE, ...patch };
+}
+function handoffFixture(patch = {}) {
+  const settings = { ...config.DEFAULTS, enabled: true, threshold: 2, sourceModels: HANDOFF_RULE, handoffModels: HANDOFF_RULE, ...patch };
+  let telemetry = { schemaVersion: 2, runtimeVersion: config.RUNTIME_VERSION, compressionMode: "system", sessionId: "hs",
+    model: handoffModel(), requestSerial: 0, checkpointSerial: 0, contextUsage: null, contextObservedAt: 0 };
+  let control = {}; let clock = 1000;
+  const calls = []; const handoffs = []; const compacts = [];
+  const behavior = { busy: false, outcome: { ok: true, sessionId: "dst", opened: true, message: "已新建继续会话并发送交接指令；原会话保留，可随时查看。" } };
+  const engine = createSystemEngine({
+    getSettings: async () => settings,
+    readTelemetry: async () => telemetry,
+    readControl: async () => control,
+    writeControl: async (_id, value) => { control = value; },
+    getCapabilities: async () => ({ available: true }), delay: async () => {}, now: () => ++clock,
+    handoff: { run: async (id, options) => { handoffs.push([id, options]); return behavior.outcome; } },
+    invoke: async (operation, args) => {
+      calls.push({ operation, args });
+      if (operation === "agent/getStatus") return { status: { isRunning: behavior.busy } };
+      if (operation === "agent/compact") { compacts.push(args); return { accepted: true }; }
+      throw new Error(`unexpected ${operation}`);
+    },
+  });
+  return { engine, calls, handoffs, compacts, behavior, settings: () => settings,
+    setTelemetry: value => { telemetry = { ...telemetry, ...value }; }, telemetry: () => telemetry, control: () => control,
+    advance: ms => { clock += ms; } };
+}
+test("交接模式达轮次阈值：不调用宿主压缩，空闲后只交接一次并重建基线", async () => {
+  const f = handoffFixture();
+  f.setTelemetry({ requestSerial: 2 });
+  const result = await f.engine.probe("hs");
+  assert.equal(result.code, "HANDOFF_STARTED"); assert.equal(result.ok, true);
+  assert.equal(f.compacts.length, 0, "交接模式绝不调用 agent/compact");
+  assert.equal(f.calls.some(call => call.operation === "agent/compact"), false);
+  assert.equal(f.handoffs.length, 1); assert.deepEqual(f.handoffs[0][1], { reason: "handoff" });
+  assert.equal(countOf(f.telemetry(), f.control()), 0); assert.equal(f.control().baseSerial, 2);
+  assert.ok(Number.isFinite(f.control().handoffAt));
+  const status = await f.engine.snapshot("hs");
+  assert.equal(status.handoffMode, true); assert.equal(status.phase, "handedOff");
+  assert.match(status.message, /dst/);
+  // 原会话继续发布事件（计数未涨、占用率采样没更新）不会重复新建会话。
+  assert.equal(await f.engine.probe("hs"), undefined);
+  await f.engine.onTurnEnded({ sessionId: "hs", turnId: "after", reason: "completed" });
+  assert.equal(f.handoffs.length, 1);
+});
+test("交接模式上下文占用率触发与滞回：交接后需再涨 5% 才再次交接到期", async () => {
+  const f = handoffFixture({ threshold: 98 });
+  f.setTelemetry({ requestSerial: 1, contextUsage: { tokens: 82, contextWindow: 100, percent: 82 }, contextObservedAt: 10 ** 9 });
+  const first = await f.engine.probe("hs");
+  assert.equal(first.code, "HANDOFF_STARTED"); assert.equal(f.compacts.length, 0);
+  assert.equal(f.control().handoffPercent, 82);
+  f.setTelemetry({ contextUsage: { tokens: 84, contextWindow: 100, percent: 84 }, contextObservedAt: 10 ** 9 + 10 });
+  assert.equal(await f.engine.probe("hs"), undefined, "只涨 2% 不应重复交接");
+  f.setTelemetry({ contextUsage: { tokens: 88, contextWindow: 100, percent: 88 }, contextObservedAt: 10 ** 9 + 20 });
+  assert.equal((await f.engine.probe("hs")).code, "HANDOFF_STARTED");
+  assert.equal(f.handoffs.length, 2);
+});
+test("交接模式忙碌延后、手动压缩拒绝、兜底关闭不新建", async () => {
+  const busy = handoffFixture(); busy.setTelemetry({ requestSerial: 2 }); busy.behavior.busy = true;
+  assert.equal((await busy.engine.probe("hs")).code, "AGENT_BUSY");
+  assert.equal(busy.handoffs.length, 0); assert.equal(busy.compacts.length, 0);
+  busy.behavior.busy = false; assert.equal((await busy.engine.probe("hs")).code, "HANDOFF_STARTED");
+  const manual = handoffFixture(); manual.setTelemetry({ requestSerial: 2 });
+  const refused = await manual.engine.compact("hs", { manual: true });
+  assert.equal(refused.code, "HANDOFF_ONLY"); assert.equal(manual.handoffs.length, 0); assert.equal(manual.compacts.length, 0);
+  const disabled = handoffFixture({ newSessionFallback: false }); disabled.setTelemetry({ requestSerial: 2 });
+  assert.equal((await disabled.engine.probe("hs")).code, "HANDOFF_DISABLED");
+  assert.equal(disabled.handoffs.length, 0); assert.equal(disabled.compacts.length, 0);
+  const status = await disabled.engine.snapshot("hs");
+  assert.equal(status.phase, "handoffBlocked"); assert.equal(status.handoffAvailable, false);
+});
+test("交接失败进入冷却并有限重试，身份待核对时既不压缩也不误判普通模型", async () => {
+  const failing = handoffFixture(); failing.setTelemetry({ requestSerial: 2 });
+  failing.behavior.outcome = { ok: false, code: "SESSION_SUMMARY_UNAVAILABLE", message: "无法读取会话摘要，未新建会话。" };
+  assert.equal((await failing.engine.probe("hs")).code, "SESSION_SUMMARY_UNAVAILABLE");
+  assert.equal((await failing.engine.snapshot("hs")).phase, "cooldown");
+  assert.equal((await failing.engine.probe("hs")).code, "COOLDOWN");
+  failing.behavior.outcome = { ok: true, sessionId: "dst", message: "已新建继续会话。" };
+  failing.advance(20000);
+  assert.equal((await failing.engine.probe("hs")).code, "HANDOFF_STARTED");
+  assert.equal(failing.compacts.length, 0);
+  // 供应商身份尚未绑定（custom 且没有 configuredProviderId）：不调用宿主压缩，到阈值直接按交接兜底。
+  const pending = handoffFixture({ threshold: 98 });
+  pending.setTelemetry({ requestSerial: 1, contextUsage: { percent: 30 }, contextObservedAt: 10 ** 9, model: { provider: "custom", id: HANDOFF_MODEL, api: "openai-responses" } });
+  assert.equal(await pending.engine.probe("hs"), undefined);
+  const waiting = await pending.engine.snapshot("hs");
+  assert.equal(waiting.phase, "waitingIdentity"); assert.equal(waiting.handoffMode, true);
+  pending.setTelemetry({ contextUsage: { tokens: 85, contextWindow: 100, percent: 85 }, contextObservedAt: 10 ** 9 + 10 });
+  assert.equal((await pending.engine.probe("hs")).code, "HANDOFF_STARTED");
+  assert.equal(pending.compacts.length, 0);
+});
+test("交接模式扩展：绝不请求 ctx.compact，宿主自行发起的摘要被取消，交接后重建计数", async () => {
+  const settings = { ...config.DEFAULTS, enabled: true, threshold: 2, handoffModels: HANDOFF_RULE };
+  let telemetry = {}; let control = {}; let clock = 1000; const compacts = []; const statuses = [];
+  const ctx = { model: { provider: "custom", id: HANDOFF_MODEL, api: "openai-responses" },
+    sessionManager: { getSessionId: () => "handoff-s", getBranch: () => [], getLeafId: () => null },
+    modelRegistry: { find() {} }, getContextUsage: () => ({ percent: 10 }), compact: () => compacts.push("compact"),
+    isIdle: () => false, hasPendingMessages: () => false, ui: { setStatus: (_id, text) => statuses.push(text) } };
+  const handlers = registerGuard({ on() {} }, { readSettings: () => settings, readState: () => telemetry, readControl: () => control,
+    readBinding: () => ({ sessionId: "handoff-s", providerId: HANDOFF_SERVICE, modelId: HANDOFF_MODEL, observedAt: 1000 }),
+    publish: async value => { telemetry = value; }, now: () => ++clock });
+  await handlers.turn_start({ turnIndex: 0 }, ctx); await handlers.turn_start({ turnIndex: 1 }, ctx);
+  assert.equal(compacts.length, 0, "交接模式绝不请求 ctx.compact()");
+  assert.equal(telemetry.phase, "handoffDue"); assert.equal(telemetry.handoffMode, true); assert.equal(telemetry.count, 2);
+  const decision = await handlers.session_before_compact({}, ctx);
+  assert.deepEqual(decision, { cancel: true }, "取消宿主自行发起的无工具摘要请求");
+  assert.equal(compacts.length, 0);
+  assert.equal(telemetry.phase, "handoffReady");
+  control = { handoffAt: 5000, baseSerial: 2, handoff: { sessionId: "dst", delivered: true, reason: "handoff" } };
+  await handlers.turn_end({}, ctx);
+  assert.equal(telemetry.count, 0); assert.equal(telemetry.phase, "handoffReady");
+});
+test("交接模式扩展：供应商身份未核对时不压缩也不显示监测中", async () => {
+  const settings = { ...config.DEFAULTS, enabled: true, threshold: 2, handoffModels: HANDOFF_RULE };
+  let telemetry = {}; const compacts = [];
+  const ctx = { model: { provider: "custom", id: HANDOFF_MODEL, api: "openai-responses" },
+    sessionManager: { getSessionId: () => "handoff-pending", getBranch: () => [], getLeafId: () => null },
+    modelRegistry: { find() {} }, getContextUsage: () => ({ percent: 10 }), compact: () => compacts.push("compact"),
+    isIdle: () => false, hasPendingMessages: () => false, ui: { setStatus() {} } };
+  const handlers = registerGuard({ on() {} }, { readSettings: () => settings, readState: () => telemetry, readControl: () => ({}),
+    readBinding: () => null, publish: async value => { telemetry = value; }, now: () => 12345 });
+  await handlers.turn_start({ turnIndex: 0 }, ctx); await handlers.turn_start({ turnIndex: 1 }, ctx);
+  assert.equal(compacts.length, 0);
+  assert.equal(telemetry.phase, "waitingIdentity"); assert.equal(telemetry.handoffPending, true);
+  assert.deepEqual(await handlers.session_before_compact({}, ctx), { cancel: true });
+});

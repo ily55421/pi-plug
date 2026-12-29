@@ -120,3 +120,11 @@ test("交接文本按上限类型区分原因，且不含凭据或正文", () =>
     assert.equal(/api[_ -]?key|bearer|token=/i.test(text), false);
   }
 });
+test("交接模式文本说明提供方拒绝无工具请求、别在原会话继续，并提示先读 HANDOFF.md", () => {
+  const text = handoffText("s1", "handoff");
+  assert.match(text, /拒绝无工具请求/);
+  assert.match(text, /不要继续在原会话里发新任务/);
+  assert.match(text, /HANDOFF\.md/);
+  assert.match(handoffText("s1", "limit"), /HANDOFF\.md/);
+  assert.equal(/api[_ -]?key|bearer|token=/i.test(text), false);
+});

@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "local.context-guard",
   "name": "续航压缩",
-  "version": "0.8.3",
-  "description": "右侧常驻续航压缩管理：系统压缩、会话目录索引与本地全文召回；按服务供应商与完整模型 ID 匹配，达到轮次上限且压缩无法恢复时新建继续会话并发送交接指令。",
+  "version": "0.10.0",
+  "description": "右侧常驻续航压缩管理：系统压缩、交接模式（拒绝无工具摘要请求的模型不做压缩，达阈值后新建继续会话交接）、会话目录索引与本地全文召回；按多主模型列表（供应商与完整模型 ID 组合）匹配，达到轮次上限且压缩无法恢复时新建继续会话并发送交接指令。",
   "author": "local",
   "license": "MIT",
   "main": "main.cjs",
@@ -24,18 +24,20 @@
       { "key": "historyIndexEnabled", "title": "启用历史索引与按需检索", "type": "boolean", "default": false, "scope": "plugin", "description": "默认关闭。开启后将有界的用户、助手和工具结果保存至插件私有 SQLite 索引；Agent 仅在需要时可按当前项目搜索，并通过记录 ID 展开原文。不会把历史正文自动注入系统提示。" },
       { "key": "compressionMode", "title": "压缩方式", "type": "select", "default": "system", "scope": "plugin", "enum": [{ "label": "系统原生压缩（推荐）", "value": "system" }, { "label": "独立摘要模型（高级原生 SDK）", "value": "dedicated" }] },
       { "key": "rescueOnLimit", "title": "明确轮次或上下文上限错误后尝试系统压缩", "type": "boolean", "default": true, "scope": "plugin", "description": "仅在自动规则启用且错误明确为轮次上限或上下文超长时生效；不自动重发任务。" },
-      { "key": "newSessionFallback", "title": "压缩无法恢复上限时新建继续会话", "type": "boolean", "default": true, "scope": "plugin", "description": "仅当归因于明确的轮次上限或上下文超长、且系统压缩未能恢复时生效：新建同项目会话并发送交接指令，原会话保留。结果未知或会话仍在运行时不会新建。" },
-      { "key": "sourceProvider", "title": "主模型供应商 ID（系统模式可留空）", "type": "string", "default": "", "scope": "plugin" },
-      { "key": "sourceModelId", "title": "主模型完整 ID（系统模式可留空）", "type": "string", "default": "", "scope": "plugin" },
+      { "key": "newSessionFallback", "title": "压缩无法恢复上限时新建继续会话", "type": "boolean", "default": true, "scope": "plugin", "description": "仅在明确的轮次上限或上下文超长、且系统压缩未能恢复时生效；交接模式模型的自动交接也依赖此开关：新建同项目会话并发送交接指令，原会话保留。结果未知、交接已关闭或会话仍在运行时不会新建。" },
+      { "key": "sourceModels", "title": "主模型列表（面板下拉多选）", "type": "string", "default": "", "scope": "plugin", "description": "在右侧面板用下拉选择模型加入单元格，可加多个、可单个移除，已保存项会自动回显；每行一项“供应商ID::完整模型ID”，最多 24 个；留空表示系统模式下适用于所有主模型。任意一项匹配都会按轮次阈值压缩。" },
+      { "key": "handoffModels", "title": "交接模式模型列表（不做摘要压缩）", "type": "string", "default": "", "scope": "plugin", "description": "每行一项“供应商ID::完整模型ID”，在面板主模型单元格里用“交接”开关即可标记。命中的模型绝不调用系统摘要压缩（这类提供方会拒绝无工具请求），只按轮次或上下文占用率阈值新建继续会话并发送交接指令；建议配合 78~80 轮与更低占用率阈值使用。" },
+      { "key": "sourceProvider", "title": "主模型供应商 ID（兼容旧配置，可留空）", "type": "string", "default": "", "scope": "plugin", "description": "旧版单一主模型字段；填写后会自动并入主模型列表，建议改用列表配置。" },
+      { "key": "sourceModelId", "title": "主模型完整 ID（兼容旧配置，可留空）", "type": "string", "default": "", "scope": "plugin", "description": "与上一项配对使用，同时留空或同时填写。" },
       { "key": "sourceApi", "title": "主模型协议（可选，仅作记录）", "type": "string", "default": "", "scope": "plugin", "description": "协议标识由宿主按会话决定，可能与配置不同；不参与匹配，留空也能触发。" },
       { "key": "compressionProvider", "title": "高级模式：压缩模型供应商 ID", "type": "string", "default": "", "scope": "plugin" },
       { "key": "compressionModelId", "title": "高级模式：压缩模型完整 ID", "type": "string", "default": "", "scope": "plugin" },
-      { "key": "threshold", "title": "提前请求压缩的轮次", "type": "number", "default": 90, "scope": "plugin", "description": "2–98 的整数，默认 90；按插件观测的模型轮次。" },
-      { "key": "contextThreshold", "title": "上下文占用率触发阈值（%）", "type": "number", "default": 80, "scope": "plugin", "description": "50–98 的整数，默认 80；系统模式下所有主模型达到此阈值都触发自动压缩。" }
+      { "key": "threshold", "title": "提前请求压缩的轮次", "type": "number", "default": 90, "scope": "plugin", "description": "2–98 的整数，默认 90；按插件观测的模型轮次。交接模式模型在此轮次提前交接（建议 78~80）。" },
+      { "key": "contextThreshold", "title": "上下文占用率触发阈值（%）", "type": "number", "default": 80, "scope": "plugin", "description": "50–98 的整数，默认 80；系统模式下所有主模型达到此阈值都触发自动压缩，交接模式模型改为在空闲时新建继续会话交接。" }
     ]
   },
   "permissions": ["ui.view", "models.list", "agent.extension", "agent.tool.register", "desktop.control"],
   "engines": { "piDesktop": ">=0.23.0" },
   "activationEvents": ["onStartup", "onCommand:context-guard.open", "onCommand:context-guard.compact"],
-  "safetyNotes": "使用 agent.extension 在模型请求和工具结果边界采样、计数并请求系统压缩；轮次规则按会话所属服务 UUID 与完整模型 ID 匹配，上下文占用率阈值在系统模式下适用于所有主模型。历史索引默认关闭；启用后写入插件私有 SQLite 数据库，按项目范围提供只读检索与按 ID 展开，工具不能自行指定或扩大项目范围。旧历史以普通工具结果按需返回，不进入 systemPrompt；不读取宿主会话文件、不联网、不保存思考内容，且会遮蔽常见凭据。关闭索引后停止采集，已有数据可在面板本项目内查询。desktop.control 的只读 session/list 摘要用于解析会话供应商 UUID 与按调用会话确定项目，不读取正文；上限错误后先尝试系统压缩，只有明确失败才新建同项目会话并发送固定交接指令。"
+  "safetyNotes": "使用 agent.extension 在模型请求和工具结果边界采样、计数并请求系统压缩；轮次规则按已配置的多主模型列表匹配（会话所属服务 UUID 与完整模型 ID，任意一项匹配即生效），上下文占用率阈值在系统模式下适用于所有主模型。交接模式模型列表中的模型不会调用宿主摘要压缩：插件绝不为其请求 ctx.compact()/agent/compact，并取消宿主自行发起的摘要钩子，只在达到轮次或占用率阈值且会话空闲时新建同项目继续会话并发送固定交接指令。历史索引默认关闭；启用后写入插件私有 SQLite 数据库，按项目范围提供只读检索与按 ID 展开，工具不能自行指定或扩大项目范围。旧历史以普通工具结果按需返回，不进入 systemPrompt；不读取宿主会话文件、不联网、不保存思考内容，且会遮蔽常见凭据。关闭索引后停止采集，已有数据可在面板本项目内查询。desktop.control 的只读 session/list 摘要用于解析会话供应商 UUID 与按调用会话确定项目，不读取正文；上限错误后先尝试系统压缩，只有明确失败才新建同项目会话并发送固定交接指令。"
 }

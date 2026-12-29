@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import config from "../config.cjs";
 import bindings from "../provider-binding.cjs";
 const { bindModel, matchingIssue } = bindings;
-const { normalize, systemTriggerMatches, signature, RUNTIME_VERSION } = config;
+const { normalize, systemTriggerMatches, signature, RUNTIME_VERSION, handoffMode } = config;
 const PLUGIN_ID = "local.context-guard";
 
 export function limitError(message) {
@@ -52,6 +52,14 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
     // 检查点确认时不重新发布压缩前的占用率；下一次模型请求重新采样。
     state.contextUsage = null; state.contextObservedAt = 0; state.contextResetPending = true;
   }
+  // 主进程完成交接后重建基线：旧会话不再按交接前的计数或占用率重复触发交接。
+  function resetAfterHandoff(state, at, serial) {
+    state.lastHandoffAt = at;
+    if (numeric(serial) && serial <= state.requestSerial) state.checkpointSerial = Math.max(state.checkpointSerial, serial);
+    state.limitExceeded = false; state.limitAt = 0; state.queued = false; state.queuedAt = null;
+    state.countExact = true; state.blockedSignature = null; state.failures = 0; state.retryAt = 0;
+    state.contextUsage = null; state.contextObservedAt = 0; state.contextResetPending = true;
+  }
   function stateFor(ctx) {
     let id;
     try { id = ctx.sessionManager.getSessionId(); } catch { return null; }
@@ -66,12 +74,14 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
         lastCompactAt: valid ? previous.lastCompactAt || null : null,
         contextUsage: null, contextObservedAt: 0, contextResetPending: false,
         limitExceeded: valid && previous.limitExceeded === true, limitAt: valid ? previous.limitAt || 0 : 0,
+        lastHandoffAt: valid ? previous.lastHandoffAt || null : null,
         blockedSignature: null, failures: 0, retryAt: 0 });
     }
     const state = sessions.get(id);
     try {
       const control = readControl(id);
       if (control?.lastCompactAt > (state.lastCompactAt || 0)) resetAfterCompact(state, control.lastCompactAt, control.baseSerial);
+      else if (control?.handoffAt > (state.lastHandoffAt || 0)) resetAfterHandoff(state, control.handoffAt, control.baseSerial);
     } catch { /* 不把读取失败伪造成压缩成功。 */ }
     return state;
   }
@@ -83,17 +93,22 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
   }
   function report(ctx, state, settings, phase, message) {
     if (!state) return Promise.resolve();
+    const model = modelFor(ctx, state);
+    const mode = handoffMode(model, settings);
     const snapshot = { schemaVersion: 2, runtimeVersion: RUNTIME_VERSION, instanceId, sessionId: state.sessionId, capability: nativeContext(ctx) ? "native" : "system",
       compressionMode: "system", phase, message, requestSerial: state.requestSerial, checkpointSerial: state.checkpointSerial,
       count: Math.max(0, state.requestSerial - state.checkpointSerial), countExact: state.countExact,
       contextUsage: state.contextUsage, contextObservedAt: state.contextObservedAt,
       queued: state.queued, queuedAt: state.queuedAt, boundaryAvailable: typeof ctx.compact === "function",
       running: state.running, limitExceeded: state.limitExceeded, limitAt: state.limitAt,
-      model: modelFor(ctx, state), identityAfter: state.identityAfter || 0,
+      model, identityAfter: state.identityAfter || 0, handoffMode: mode === "handoff", handoffPending: mode === "pending",
       threshold: settings.threshold, contextThreshold: settings.contextThreshold, lastCompactAt: state.lastCompactAt, updatedAt: now(), settingsSignature: signature(settings) };
     try {
       const usage = Number.isFinite(state.contextUsage?.percent) ? ` · ${Math.round(state.contextUsage.percent)}%` : "";
-      const short = !settings.enabled ? "自动规则关闭" : phase === "notMatched" ? "未匹配规则 · 不会自动压缩"
+      const short = !settings.enabled ? "自动规则关闭"
+        : mode === "pending" ? "等待供应商身份 · 不会自动压缩"
+        : mode === "handoff" ? (due(state, settings) ? `已达交接阈值，等待空闲交接 · ${snapshot.count}/${settings.threshold} 轮${usage}` : `交接模式 · ${snapshot.count}/${settings.threshold} 轮${usage}`)
+        : phase === "notMatched" ? "未匹配规则 · 不会自动压缩"
         : phase === "waitingIdentity" ? "等待供应商身份 · 不会自动压缩"
         : phase === "cooldown" ? "失败冷却中" : phase === "compacting" ? "正在压缩"
         : phase === "success" ? "压缩检查点已确认" : state.queued ? "已请求压缩，等待检查点"
@@ -105,8 +120,18 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
   }
   function phaseFor(ctx, settings, state) {
     if (!settings.enabled) return ["disabled", "系统压缩可用，自动规则已关闭。"];
+    const model = modelFor(ctx, state);
+    const mode = handoffMode(model, settings);
+    if (mode === "pending") return ["waitingIdentity", "正在核对会话的供应商身份；确认前不会压缩，也不会提前交接。"];
+    if (mode === "handoff") {
+      if (due(state, settings)) {
+        const usage = Number.isFinite(state.contextUsage?.percent) ? `、上下文 ${Math.round(state.contextUsage.percent)}%` : "";
+        return ["handoffDue", `当前模型不支持摘要压缩：已达交接阈值（${Math.max(0, state.requestSerial - state.checkpointSerial)}/${settings.threshold} 轮${usage}），空闲后新建继续会话并交接。`];
+      }
+      return ["handoffReady", `当前模型不支持摘要压缩：已停用系统摘要压缩，达到 ${settings.threshold} 轮或 ${settings.contextThreshold}% 后新建继续会话交接。`];
+    }
     const contextThresholdDue = usageDue(state, settings);
-    const issue = matchingIssue(modelFor(ctx, state), settings, contextThresholdDue);
+    const issue = matchingIssue(model, settings, contextThresholdDue);
     if (issue) return [issue.phase, issue.message];
     if (state.blockedSignature === signature(settings)) return ["cooldown", state.failures >= 3 ? "连续压缩失败，已暂停自动重试；请手动重试。" : "压缩失败，冷却后将有限重试；原计数保留。"];
     if (state.queued) return ["queued", "已向宿主请求压缩，等待模型请求边界或任务空闲时执行；收到检查点后才确认完成。"];
@@ -114,7 +139,10 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
     return ["ready", typeof ctx.compact === "function" ? "正在监测模型轮次和上下文，在模型请求边界提前压缩。" : "正在监测，当前宿主仅支持任务空闲后系统压缩。"];
   }
   function requestBoundary(ctx, state, settings) {
-    if (!systemTriggerMatches(modelFor(ctx, state), settings, usageDue(state, settings)) || state.queued || !due(state, settings) || typeof ctx.compact !== "function") return;
+    const model = modelFor(ctx, state);
+    // 交接模式或供应商身份待核对：绝不请求宿主摘要压缩——宿主摘要请求不带工具，会被这类提供方直接拒绝并中断会话。
+    if (handoffMode(model, settings) !== "none") return;
+    if (!systemTriggerMatches(model, settings, usageDue(state, settings)) || state.queued || !due(state, settings) || typeof ctx.compact !== "function") return;
     if (state.blockedSignature === signature(settings)) {
       if (state.failures >= 3 || now() < state.retryAt) return;
       state.blockedSignature = null;
@@ -186,7 +214,18 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
     },
     session_before_compact(_event, ctx, raw) {
       const state = stateFor(ctx); if (!state) return;
-      return report(ctx, state, normalize(raw), "compacting", "宿主正在压缩，等待检查点确认完成。").then(() => undefined);
+      const settings = normalize(raw);
+      const mode = handoffMode(modelFor(ctx, state), settings);
+      if (mode !== "none") {
+        // 取消宿主自己发起的摘要（手动 /compact 或硬阈值触发）：这类提供方拒绝无工具请求，发出必然 400 并中断会话。
+        state.queued = false; state.queuedAt = null; autoRequests.delete(state.sessionId);
+        const phase = mode === "handoff" ? "handoffReady" : "waitingIdentity";
+        const message = mode === "handoff"
+          ? "已取消宿主摘要压缩：当前模型提供方拒绝无工具请求，达到阈值后将新建继续会话交接。"
+          : "正在核对会话的供应商身份，已取消本次摘要压缩。";
+        return report(ctx, state, settings, phase, message).then(() => ({ cancel: true }));
+      }
+      return report(ctx, state, settings, "compacting", "宿主正在压缩，等待检查点确认完成。").then(() => undefined);
     },
     session_compact(_event, ctx, raw) {
       const state = stateFor(ctx); if (!state) return;

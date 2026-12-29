@@ -4,16 +4,21 @@ const MAX_TITLE = 120;
 
 // 交接文本只给定位与核验步骤，不复制对话正文，也不声称哪些工作已经完成。
 function handoffText(sessionId, reason) {
-  const cause = reason === "context" ? "上下文超出模型窗口" : "供应商会话轮次上限";
-  return [
-    `上一个会话（${sessionId}）因${cause}中断，系统压缩未能恢复它，因此这里是继续执行的新会话。`,
+  const intro = reason === "handoff"
+    ? `上一个会话（${sessionId}）使用的模型提供方拒绝无工具请求，系统摘要压缩在该会话无法执行；插件已在达到交接阈值时提前建立了这个继续会话，因此这里是接着做的新会话。`
+    : `上一个会话（${sessionId}）因${reason === "context" ? "上下文超出模型窗口" : "供应商会话轮次上限"}中断，系统压缩未能恢复它，因此这里是继续执行的新会话。`;
+  const lines = [intro];
+  if (reason === "handoff") lines.push("原会话仍保留，但请不要继续在原会话里发新任务：它的上下文没有压缩，继续堆积会再次触发压缩失败。");
+  lines.push(
+    "如果项目根目录已有 HANDOFF.md，先阅读它核对进度；不要为了凑齐它而编造未验证的事实。",
     "请按顺序自查，不要假设上一轮的结果：",
     "1. 读取当前工作区的状态与未提交改动（例如 git status、git diff）。",
     "2. 查看项目里的任务清单、待办与最近改动，确认哪些步骤已经完成、哪些还没做完。",
     "3. 只从真正未完成的步骤继续；已完成且验证过的部分不要重做。",
     "4. 如果无法确认进度，就先说明你的判断依据，再询问用户需要继续哪一部分。",
     "不要猜测未验证的测试结果，也不要编造已完成的工作。",
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 function validId(id) { return typeof id === "string" && id.length > 0 && id.length <= 512; }
