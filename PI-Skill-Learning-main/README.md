@@ -4,8 +4,12 @@ PI-Desktop 插件。做完一轮，把还能再用的流程写成 SKILL.md。长
 
 ## 安装
 
-须用 **0.3.7** 的 `.piplug`。导入后彻底退出 PI（含托盘）再开。
+须用 **0.3.8** 的 `.piplug`。导入后彻底退出 PI（含托盘）再开。
 
+
+## 0.3.8 读前写真正认到本轮加载的技能
+
+- **参数取自 tool_call**：PI-Desktop 的 `tool_execution_end` 只带结果（ADR 0279 §3），工具参数只在 `tool_call` 上。扩展按 `toolCallId` 缓存参数，Read / Skill 工具执行成功后就能登记本轮加载的 `SKILL.md`，不再被 `code=READ_BEFORE_WRITE` 卡住。
 
 ## 0.3.7 项目技能可写：root 按实际位置解析，守卫按受保护根判定
 

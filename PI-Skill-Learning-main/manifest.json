@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "cn.star.skill-learning",
   "name": "Skill Learning",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "Turns finished work into SKILL.md and repairs stale or misfiled skills.",
   "author": "TheFlareStar",
   "license": "MPL-2.0",

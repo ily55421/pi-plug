@@ -1,5 +1,16 @@
 # 更新日志
 
+## 0.3.8
+
+### 修复
+
+- **读前写能拿到真实工具参数**：PI-Desktop 只把工具参数放在 `tool_call` 事件上，`tool_execution_end` 原样转发 pi-agent-core 事件、只带 `result`/`isError`（ADR 0279 §3）。`noteToolResult()` 之前只在结果事件里读 `event.input`/`args`，`Read`/`Skill` 永远登记不到本轮加载的 `SKILL.md`，`patch`/`write_file` 一直被 `code=READ_BEFORE_WRITE` 拒绝。现在 `noteTool()` 在 `tool_call` 阶段按 `toolCallId` 缓存参数（有界 120 条，`resetTurn()` 清空），结果事件缺参数时回退使用；事件自带参数时仍优先。
+
+### 验证
+
+- `node --test`（CommonJS 副本）：177 个测试全部通过（新增 3 个真实宿主事件形状用例：`tool_execution_end` 不带 input 时 Read / Skill 仍可登记并 patch，项目手写技能 `adopt: true` 一次完成接管与 patch；回退修复后这 3 个用例失败并复现 `READ_BEFORE_WRITE`）。
+- `PluginCheck` 通过；`PluginPack` 生成 `cn.star.skill-learning-0.3.8.piplug`。
+
 ## 0.3.7
 
 ### 修复

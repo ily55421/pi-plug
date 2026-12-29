@@ -62,7 +62,21 @@ function makeHost(t) {
     await emit("tool_call", { toolName, toolCallId: id, input });
     await emit("tool_execution_end", { toolName, toolCallId: id, input, result, isError });
   }
-  return { home, cwd, store, emit, toolCall, tool: () => tool };
+  /**
+   * 真实 PI-Desktop 形状：参数只在 tool_call 上，tool_execution_end 只带 result/isError
+   * （runtime.ts 原样转发 pi-agent-core 的 tool_execution_end，ADR 0279 §3）。
+   */
+  async function toolCallRealHost(toolName, id, input, result, isError = false) {
+    await emit("tool_call", { type: "tool_call", toolName, toolCallId: id, input });
+    await emit("tool_execution_end", {
+      type: "tool_execution_end",
+      toolName,
+      toolCallId: id,
+      result,
+      isError,
+    });
+  }
+  return { home, cwd, store, emit, toolCall, toolCallRealHost, tool: () => tool };
 }
 
 function queuedJobs(store, root) {
@@ -424,4 +438,64 @@ test("入队 job 记录创建时的 root 与 scope", async (t) => {
   assert.equal(jobs[0].repairTargets[0].root, path.resolve(root));
   assert.ok(jobs[0].repairTargets[0].digest);
   assert.ok(jobs[0].repairTargets[0].path);
+});
+
+test("真实宿主：tool_execution_end 不带 input，用 tool_call 的参数登记 Read 读到的技能", async (t) => {
+  const host = makeHost(t);
+  const root = host.store.learnedRoot({ scope: "global" });
+  const created = host.store.createSkill(root, { name: "deploy-staging", content: SAMPLE, createdBy: "agent" });
+
+  await host.emit("before_agent_start", { systemPrompt: "base prompt" });
+  await host.toolCallRealHost("Read", "r1", { path: created.path }, { content: [{ type: "text", text: SAMPLE }] });
+
+  const res = await host.tool().execute("p1", {
+    action: "patch",
+    name: "deploy-staging",
+    old_string: "HTTP 200",
+    new_string: "HTTP 204",
+  });
+  const payload = textPayload(res);
+  assert.equal(payload.ok, true, payload.error);
+  assert.match(host.store.readSkill(root, "deploy-staging"), /HTTP 204/);
+});
+
+test("真实宿主：Skill 工具的参数只在 tool_call 上，加载后仍可 patch", async (t) => {
+  const host = makeHost(t);
+  const root = host.store.learnedRoot({ scope: "global" });
+  host.store.createSkill(root, { name: "deploy-staging", content: SAMPLE, createdBy: "agent" });
+
+  await host.emit("before_agent_start", { systemPrompt: "base prompt" });
+  await host.toolCallRealHost("Skill", "s1", { id: "deploy-staging" }, { content: [{ type: "text", text: SAMPLE }] });
+
+  const res = await host.tool().execute("p1", {
+    action: "patch",
+    name: "deploy-staging",
+    old_string: "HTTP 200",
+    new_string: "HTTP 204",
+  });
+  const payload = textPayload(res);
+  assert.equal(payload.ok, true, payload.error);
+  assert.match(host.store.readSkill(root, "deploy-staging"), /HTTP 204/);
+});
+
+test("真实宿主：项目里手写的技能读到后可以 adopt:true 一次完成接管与 patch", async (t) => {
+  const host = makeHost(t);
+  const name = "standalone-svg-smil-loop-animation";
+  const file = path.join(host.cwd, ".agents", "skills", name, "SKILL.md");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, SAMPLE, "utf8");
+
+  await host.emit("before_agent_start", { systemPrompt: "base prompt" });
+  await host.toolCallRealHost("Read", "r1", { path: file }, { content: [{ type: "text", text: SAMPLE }] });
+
+  const res = await host.tool().execute("p1", {
+    action: "patch",
+    name,
+    old_string: "HTTP 200",
+    new_string: "HTTP 204",
+    adopt: true,
+  });
+  const payload = textPayload(res);
+  assert.equal(payload.ok, true, payload.error);
+  assert.match(fs.readFileSync(file, "utf8"), /HTTP 204/);
 });

@@ -34,7 +34,7 @@ const prompts = require("./review-prompt.js");
 const compose = require("./prompt-compose.js");
 const scopePaths = require("./scope-paths.js");
 const { findBlockedSkillsWrite } = require("./write-guard.js");
-const PLUGIN_VERSION = "0.3.7";
+const PLUGIN_VERSION = "0.3.8";
 const PLUGIN_ID = "cn.star.skill-learning";
 
 let Type;
@@ -104,6 +104,7 @@ function buildParameters() {
 
 const MAX_TRACE = 40;
 const MAX_EVIDENCE = 24;
+const MAX_TOOL_INPUTS = 120;
 const DRIFT_RE =
   /(?:ENOENT|no such file|not found|not recognized|command not found|cannot find|找不到|不存在|未找到|已迁移|已移动)/i;
 
@@ -116,6 +117,7 @@ const turn = {
   loadedSkills: new Map(),
   supportDigests: new Map(),
   seenToolIds: new Set(),
+  toolInputs: new Map(),
   trace: [],
   evidence: [],
   driftHints: [],
@@ -133,6 +135,7 @@ function resetTurn(ctx) {
   turn.loadedSkills = new Map();
   turn.supportDigests = new Map();
   turn.seenToolIds = new Set();
+  turn.toolInputs = new Map();
   turn.trace = [];
   turn.evidence = [];
   turn.driftHints = [];
@@ -277,10 +280,19 @@ function noteTool(event) {
   const id = String((event && (event.toolCallId || event.id)) || "");
   const name = String((event && (event.toolName || event.name)) || "");
   const key = id || `${name}:${turn.toolCalls}`;
+  const input = eventInput(event);
+  // 真实宿主的 tool_execution_end 只带 result/isError，不带工具参数（ADR 0279 §3），
+  // 所以在这里（tool_call 事件带 input）按 toolCallId 先记下参数，结果阶段再取回。
+  if (id && input !== undefined && input !== null) {
+    turn.toolInputs.set(id, input);
+    if (turn.toolInputs.size > MAX_TOOL_INPUTS) {
+      const oldest = turn.toolInputs.keys().next().value;
+      if (oldest !== undefined) turn.toolInputs.delete(oldest);
+    }
+  }
   if (turn.seenToolIds.has(key)) return;
   turn.seenToolIds.add(key);
   turn.toolCalls += 1;
-  const input = eventInput(event);
   if (turn.trace.length < MAX_TRACE) {
     turn.trace.push({
       role: "tool",
@@ -297,7 +309,11 @@ function noteTool(event) {
 function noteToolResult(event, ctx) {
   const name = String((event && (event.toolName || event.name)) || "");
   const lower = name.toLowerCase();
-  const input = eventInput(event);
+  const toolCallId = String((event && (event.toolCallId || event.id)) || "");
+  const cachedInput = toolCallId ? turn.toolInputs.get(toolCallId) : undefined;
+  // tool_execution_end 只有结果；参数回退到同 toolCallId 的 tool_call 事件。
+  const input = eventInput(event) ?? cachedInput;
+  if (toolCallId) turn.toolInputs.delete(toolCallId);
   const isError = Boolean(event && (event.isError || event.error));
   const text = resultText(
     event && (event.result !== undefined ? event.result : event.error !== undefined ? event.error : event.output),

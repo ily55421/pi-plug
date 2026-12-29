@@ -14,7 +14,7 @@ const prompts = require("./src/review-prompt.js");
 const apply = require("./src/review-apply.js");
 const scopePaths = require("./src/scope-paths.js");
 
-const PLUGIN_VERSION = "0.3.7";
+const PLUGIN_VERSION = "0.3.8";
 
 /** 工作区可能是项目子目录：解析到含 .agents/skills 或 .git 的项目根，和 agent 端用同一个 root。 */
 function projectDirFor(workspace) {
