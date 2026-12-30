@@ -85,7 +85,7 @@ test("加载后按契约订阅事件并注册只读工具", async (t) => {
   const { pi, handlers, tools } = fakePi();
   factory(pi);
 
-  assert.deepEqual([...handlers.keys()].sort(), ["context", "session_shutdown", "tool_call"]);
+  assert.deepEqual([...handlers.keys()].sort(), ["context", "session_shutdown", "tool_call", "tool_result"]);
   assert.ok(tools.has("loop_brake_status"));
 });
 

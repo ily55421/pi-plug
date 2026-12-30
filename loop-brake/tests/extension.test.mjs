@@ -16,6 +16,7 @@ import test from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { SETTINGS_CACHE_TTL_MS, readPluginSettings } from "../extension/settings.mjs";
 import loopBrake from "../extension/index.mjs";
 
 const PLUGIN_DATA_DIR = "local.loop-brake";
@@ -135,11 +136,12 @@ function fakeCtx(sessionId = "sess-1") {
 
 /* ------------------------------------------------------------ 注册面 */
 
-test("注册了三个事件、一个只读工具、一个重置命令", () => {
+test("注册了四个事件、一个只读工具、一个重置命令", () => {
   const pi = fakePi();
   loopBrake(pi);
 
-  assert.deepEqual([...pi.handlers.keys()].sort(), ["context", "session_shutdown", "tool_call"]);
+  // v0.3.0 起多注册一个 tool_result：结果参与键与跨参数失败计数都在那里结算。
+  assert.deepEqual([...pi.handlers.keys()].sort(), ["context", "session_shutdown", "tool_call", "tool_result"]);
   assert.deepEqual([...pi.tools.keys()], ["loop_brake_status"]);
   assert.deepEqual([...pi.commands.keys()], ["loop-brake-reset"]);
   // 只读工具声明为无参，必须带 parameters 字段（runner 的 ToolDefinitionLike 要求）。
@@ -229,6 +231,10 @@ test("warn 之后，context 事件把提醒加进消息列表（只加一次）"
   assert.equal(result.messages.length, 2);
   const injected = result.messages[1];
   assert.equal(injected.role, "system");
+  // 宿主 SystemTranscriptJournal.persist 用 new Date(timestamp).toISOString()
+  // 写 transcript；缺时间戳会抛 RangeError: Invalid time value 并终止整轮。
+  assert.equal(typeof injected.timestamp, "number", "注入的 system 消息必须带数字时间戳");
+  assert.ok(Number.isFinite(injected.timestamp), "注入的时间戳必须是有限数字");
   assert.ok(injected.content.includes("[loop-brake]"));
   assert.ok(injected.content.includes("Glob"));
 
@@ -341,9 +347,83 @@ test("session_shutdown 释放该会话状态", async () => {
   assert.ok(result.content[0].text.includes("consecutive identical calls: 1"));
 });
 
+/* -------------------------------------- v0.3.0 端到端：tool_result 接线 */
+
+test("端到端：同参不同结果（轮询）经 tool_result 结算后永不被阻断", async () => {
+  const pi = fakePi();
+  loopBrake(pi);
+  const ctx = fakeCtx("sess-poll");
+
+  for (let i = 0; i < 8; i += 1) {
+    const call = { type: "tool_call", toolName: "Bash", toolCallId: `t${i}`, input: { command: "git status" } };
+    const blocked = await pi.emit("tool_call", call, ctx);
+    assert.equal(blocked, undefined, `第 ${i + 1} 次轮询被误拦`);
+
+    // 结果每次都不同 —— 这正是「在取新信息」的形状。
+    const res = { type: "tool_result", toolName: "Bash", toolCallId: `t${i}`, input: { command: "git status" }, result: `state ${i}` };
+    await pi.emit("tool_result", res, ctx);
+  }
+});
+
+test("端到端：同参同结果经 tool_result 结算后被阻断", async () => {
+  const pi = fakePi();
+  loopBrake(pi);
+  const ctx = fakeCtx("sess-loop");
+  const input = { file_path: "/a.txt" };
+
+  const seen = [];
+  for (let i = 0; i < 4; i += 1) {
+    const call = { type: "tool_call", toolName: "Read", toolCallId: `t${i}`, input };
+    const blocked = await pi.emit("tool_call", call, ctx);
+    seen.push(blocked === undefined ? "pass" : "block");
+    await pi.emit("tool_result", { type: "tool_result", toolName: "Read", toolCallId: `t${i}`, input, result: "identical" }, ctx);
+  }
+  assert.deepEqual(seen, ["pass", "pass", "pass", "block"]);
+});
+
+test("端到端：跨参数失败只阻断反复失败的同一路径", async () => {
+  const pi = fakePi();
+  loopBrake(pi);
+  const ctx = fakeCtx("sess-fail");
+
+  for (let i = 0; i < 6; i += 1) {
+    const input = { file_path: "/missing.ts", offset: i };
+    const blocked = await pi.emit(
+      "tool_call",
+      { type: "tool_call", toolName: "Read", toolCallId: `t${i}`, input },
+      ctx,
+    );
+    assert.equal(blocked, undefined, `第 ${i + 1} 次失败不应提前阻断`);
+    await pi.emit(
+      "tool_result",
+      { type: "tool_result", toolName: "Read", toolCallId: `t${i}`, input, result: "Error: file not found" },
+      ctx,
+    );
+  }
+
+  const verdict = await pi.emit(
+    "tool_call",
+    { type: "tool_call", toolName: "Read", toolCallId: "t-final", input: { file_path: "/missing.ts", offset: 99 } },
+    ctx,
+  );
+  assert.ok(verdict && verdict.block === true, "同一路径 6 次失败后应阻断");
+  assert.ok(/same path/i.test(verdict.reason));
+});
+
+test("端到端：形状不认识的事件不炸、不误判", async () => {
+  const pi = fakePi();
+  loopBrake(pi);
+  const ctx = fakeCtx("sess-shape");
+
+  // 没有 toolName / 没有 result / 没有 input 的畸形事件。
+  assert.equal(await pi.emit("tool_result", { type: "tool_result" }, ctx), undefined);
+  assert.equal(await pi.emit("tool_result", { type: "tool_result", toolName: "Read" }, ctx), undefined);
+  assert.equal(await pi.emit("tool_result", null, ctx), undefined);
+});
 test("ctx 缺 sessionManager 时退回兜底键而不是崩", async () => {
   const pi = fakePi();
   loopBrake(pi);
+
   const bare = {}; // 完全没有 sessionManager
   const event = { type: "tool_call", toolName: "Read", toolCallId: "t", input: { p: 1 } };
 
@@ -375,7 +455,17 @@ test("设置签名不变时不得重置连续计数（回归：每次对齐设�
   });
 });
 
-test("改 settings.json 后下一次调用立即生效（热更新）", async () => {
+test("设置缓存复用快照并在 TTL 后读取新值", async () => {
+  await runWithSettings({ enabled: true, threshold: 3, mode: "warn" }, async (dataDir) => {
+    assert.equal(readPluginSettings().threshold, 3);
+    writeSettings(dataDir, { enabled: true, threshold: 7, mode: "warn" });
+    assert.equal(readPluginSettings().threshold, 3, "TTL 内应复用缓存快照");
+    await new Promise((resolve) => setTimeout(resolve, SETTINGS_CACHE_TTL_MS + 10));
+    assert.equal(readPluginSettings().threshold, 7, "缓存过期后应重新读取设置");
+  });
+});
+
+test("改 settings.json 后在缓存 TTL 内热更新", async () => {
   await runWithSettings({ enabled: true, threshold: 3, mode: "warn" }, async (dataDir) => {
     const pi = fakePi();
     loopBrake(pi);
@@ -385,11 +475,9 @@ test("改 settings.json 后下一次调用立即生效（热更新）", async ()
     await pi.emit("tool_call", event, ctx);
     await pi.emit("tool_call", event, ctx);
 
-    // 改成阈值 2 + 直接阻断。改设置会触发 updateSettings（内部 reset 计数），
-    // 这是刻意的：阈值语义变了就该重新数。所以第 3 次调用 consecutive=1 放行，
-    // 第 4 次起 consecutive=2 ≥ 新阈值 2，必须被拦。
     writeSettings(dataDir, { enabled: true, threshold: 2, mode: "block" });
-    assert.equal(await pi.emit("tool_call", event, ctx), undefined, "改设置后的第一次调用重新计数，放行");
+    await new Promise((resolve) => setTimeout(resolve, SETTINGS_CACHE_TTL_MS + 10));
+    assert.equal(await pi.emit("tool_call", event, ctx), undefined, "新设置生效后从新计数段开始");
     const blocked = await pi.emit("tool_call", event, ctx);
     assert.equal(blocked?.block, true, "新阈值 2 生效：连续第 2 次即阻断");
   });

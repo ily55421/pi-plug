@@ -2,18 +2,18 @@
   "schemaVersion": 1,
   "id": "local.loop-brake",
   "name": "重复调用闸",
-  "version": "0.2.0",
-  "description": "在 agent 循环里实时拦截重复工具调用：同一工具以同一组入参连续重复达到阈值后先警告、再阻断，并把原因交给模型，让它换策略而不是原样重试。判定完全在 agent sidecar 内完成，只申请 agent.extension 一项权限，不读文件、不联网、不起进程。",
+  "version": "0.3.2",
+  "description": "拦截同参同结果的连续重复调用；结果变化按轮询处理。跨路径错误类别累计只发提醒，只有同一归一化路径反复失败才阻断；同一工具成功后清空其失败计数。设置只读取本插件的 settings.json，内存缓存最多 100ms。运行于 agent sidecar，只申请 agent.extension，不读工作区文件、不联网、不起进程。",
   "i18n": {
     "en": {
       "name": "Loop Brake",
-      "description": "Stops repeated tool calls inside the agent loop: when the same tool runs with the same arguments consecutively up to a threshold, the extension warns first and then blocks, handing the reason back to the model so it changes strategy instead of retrying the identical call. All logic runs in the agent sidecar; it declares only agent.extension and never reads files, uses the network or spawns processes.",
-      "safetyNotes": "This plugin declares exactly one permission: agent.extension. That grants code execution inside the agent sidecar, which is why no other capability is needed or requested. It does not read or write files, does not touch the network, clipboard or credentials, does not spawn processes, and does not call any model. Its only state is in-memory per-session call fingerprints, discarded on session shutdown. Parameters are never logged; block and warning messages contain only a short structural summary (key names and clipped values) so the model can tell which call repeated."
+      "description": "Stops repeated calls with identical arguments and results; changing results count as polling. Category-wide failure counts emit advisories, while only repeated failures on the same normalized path are blocked. A successful call clears that tool's failure counters. Settings are read from this plugin's settings.json and cached for up to 100 ms. Runs in the agent sidecar, requests agent.extension only, and does not read workspace files, use the network or spawn processes.",
+      "safetyNotes": "This plugin declares exactly one permission: agent.extension, which grants code execution inside the agent sidecar. It reads only its own settings.json with an in-memory cache of up to 100 ms; it does not read workspace files or write files. It does not use the network, clipboard or credentials, spawn processes, or call models. Per-session call and failure buckets stay in memory and are discarded on session shutdown; the settings cache is transient. Parameters are never logged; advisories and block reasons contain short summaries and a clipped, hashed path key."
     },
     "zh-CN": {
       "name": "重复调用闸",
-      "description": "在 agent 循环里实时拦截重复工具调用：同一工具以同一组入参连续重复达到阈值后先警告、再阻断，并把原因交给模型，让它换策略而不是原样重试。判定完全在 agent sidecar 内完成，只申请 agent.extension 一项权限，不读文件、不联网、不起进程。",
-      "safetyNotes": "本插件只声明一项权限：agent.extension。该权限本身即在 agent sidecar 内执行代码的能力，因此不需要也不申请其他任何能力。它不读写文件、不触碰网络/剪贴板/凭据、不起子进程、不调用任何模型。唯一的状态是内存里的按会话调用指纹，会话结束即丢弃。入参从不写日志；警告与阻断文案只含简短的结构摘要（键名与截断后的值），以便模型判断是哪次调用重复了。"
+      "description": "拦截同参同结果的连续重复调用；结果变化按轮询处理。跨路径错误类别累计只发提醒，只有同一归一化路径反复失败才阻断；同一工具成功后清空其失败计数。设置只读取本插件的 settings.json，内存缓存最多 100ms。运行于 agent sidecar，只申请 agent.extension，不读工作区文件、不联网、不起进程。",
+      "safetyNotes": "本插件只声明 agent.extension 权限，用于在 agent sidecar 执行扩展代码。它只读取本插件自己的 settings.json，内存缓存最多 100ms；不读取工作区文件、不写文件、不触碰网络/剪贴板/凭据、不起子进程、不调用模型。按会话保存的调用与失败桶只在内存中，会话结束即丢弃；设置缓存短暂保留。入参不写日志；提醒与阻断文案只含简短摘要及截断并带哈希的路径键。"
     }
   },
   "author": "local",

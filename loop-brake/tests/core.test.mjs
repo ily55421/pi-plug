@@ -16,6 +16,8 @@ import {
   describe,
   fingerprint,
   normalizeSettings,
+  MAX_DIGEST_CODE_UNITS,
+  MAX_DIGEST_NODES,
 } from "../extension/core.mjs";
 
 /* ---------------------------------------------------------------- 指纹 */
@@ -47,12 +49,12 @@ test("超长字符串参与指纹后长度受限", () => {
   assert.ok(fp.length < 3000, `指纹长度 ${fp.length} 应远小于 100k`);
 });
 
-test("循环引用不抛错", () => {
+test("循环引用指纹稳定且不抛错", () => {
   const loop = { name: "self" };
   loop.self = loop;
   const fp = fingerprint("Custom", loop);
   assert.equal(typeof fp, "string");
-  assert.ok(fp.includes("[depth:"), "循环引用应在深度上限处打标记");
+  assert.equal(fp, fingerprint("Custom", loop));
 });
 
 test("undefined / null / 空对象三者的身份互不相同", () => {
@@ -68,12 +70,43 @@ test("数字 1 与 1.0 视为同一身份", () => {
   assert.equal(fingerprint("T", { n: 1 }), fingerprint("T", { n: 1.0 }));
 });
 
-test("键数量超限时指纹仍稳定且带标记", () => {
-  const wide = {};
-  for (let i = 0; i < 100; i += 1) wide[`k${i}`] = i;
-  const fp = fingerprint("T", wide);
-  assert.ok(fp.includes("~(keys:100)"));
-  assert.equal(fp, fingerprint("T", wide));
+test("宽对象指纹稳定且包含旧键截断范围之外的差异", () => {
+  const wide = Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`k${index}`, index]));
+  const changed = { ...wide, k99: -1 };
+  const fingerprintOfWide = fingerprint("T", wide);
+  assert.equal(fingerprintOfWide, fingerprint("T", wide));
+  assert.notEqual(fingerprintOfWide, fingerprint("T", changed));
+  assert.ok(fingerprintOfWide.length < 100);
+});
+
+test("数组旧截断范围之外的变化会改变指纹", () => {
+  const first = Array.from({ length: 250 }, (_, index) => index);
+  const changed = [...first];
+  changed[240] = -1;
+  assert.notEqual(fingerprint("T", first), fingerprint("T", changed));
+});
+
+test("128 层嵌套变化会改变指纹且不会递归溢出", () => {
+  let first = { value: "same" };
+  let changed = { value: "different" };
+  for (let index = 0; index < 128; index += 1) {
+    first = { child: first };
+    changed = { child: changed };
+  }
+  assert.notEqual(fingerprint("T", first), fingerprint("T", changed));
+});
+
+test("超预算入参每次使用唯一指纹，并安全放行重复大参数", () => {
+  const oversized = { content: "x".repeat(MAX_DIGEST_CODE_UNITS + 1) };
+  assert.notEqual(fingerprint("Write", oversized), fingerprint("Write", oversized));
+
+  const brake = new LoopBrake();
+  for (let index = 0; index < 5; index += 1) {
+    assert.equal(brake.observe("Write", oversized).action, "allow");
+  }
+
+  const wideArray = new Array(MAX_DIGEST_NODES + 1).fill(0);
+  assert.notEqual(fingerprint("Tool", wideArray), fingerprint("Tool", wideArray));
 });
 
 test("canonicalize 对函数与 symbol 类型不崩", () => {

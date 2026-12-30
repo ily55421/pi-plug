@@ -35,20 +35,37 @@ function pluginDataDir() {
   const root = process.env.PI_DESKTOP_DATA_DIR ? process.env.PI_DESKTOP_DATA_DIR : join(homedir(), ".pi-desktop");
   return join(root, "plugins", "data", dataDirName(PLUGIN_ID));
 }
+const SETTINGS_CACHE_TTL_MS = 100;
+let cachedPath = null;
+let cachedAt = 0;
+let cachedSettings = null;
 
 /**
- * 读设置，与 DEFAULTS 合并。
- * 每次调用都重读：用户改完设置立刻生效，不需要重启插件。
+ * 读插件设置。缓存 100ms，避免每次 tool_call 都同步读盘；设置变更最多延迟 100ms 生效。
+ * 缓存按实际 settings.json 路径隔离，便于多数据目录与测试夹具共存。
  */
 function readPluginSettings() {
-  try {
-    const raw = readFileSync(join(pluginDataDir(), "settings.json"), "utf8");
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { ...DEFAULTS };
-    return { ...DEFAULTS, ...parsed };
-  } catch {
-    return { ...DEFAULTS };
+  const settingsPath = join(pluginDataDir(), "settings.json");
+  const now = Date.now();
+  if (cachedSettings && cachedPath === settingsPath && now >= cachedAt && now - cachedAt < SETTINGS_CACHE_TTL_MS) {
+    return { ...cachedSettings };
   }
+
+  let next;
+  try {
+    const raw = readFileSync(settingsPath, "utf8");
+    const parsed = JSON.parse(raw);
+    next = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? { ...DEFAULTS, ...parsed }
+      : { ...DEFAULTS };
+  } catch {
+    next = { ...DEFAULTS };
+  }
+
+  cachedPath = settingsPath;
+  cachedSettings = next;
+  cachedAt = now;
+  return { ...next };
 }
 
-export { DEFAULTS, PLUGIN_ID, pluginDataDir, readPluginSettings };
+export { DEFAULTS, PLUGIN_ID, SETTINGS_CACHE_TTL_MS, pluginDataDir, readPluginSettings };
