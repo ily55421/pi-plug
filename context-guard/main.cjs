@@ -228,14 +228,35 @@ async function onPanelInvoke(channel, payload) {
     if (channel === "guard.historyStats") return { ok: true, stats: (await getHistoryStore()).stats({ scope: await requireCurrentScope() }) };
     if (channel === "guard.handoff") {
       if (!payload || typeof payload.sessionId !== "string") throw new Error("请刷新并确认目标会话。");
-      if (await activeId() !== payload.sessionId) return { ok: false, code: "SESSION_CHANGED", message: "会话已切换，请刷新后再操作；没有新建会话。" };
-      const telemetry = await readSystemTelemetry(payload.sessionId);
-      const reason = handoffMode(telemetry.model, normalize(await pi.plugin.getSettings())) === "handoff" ? "handoff" : "limit";
-      const outcome = await handoff().run(payload.sessionId, { force: true, reason });
-      // 交接成功后同样重建旧会话基线，避免下一次空闲巡检把它判成“又到阈值”再建一个会话。
-      if (outcome?.ok) await system().markHandedOff?.(payload.sessionId, telemetry, outcome);
-      system().invalidate?.(payload.sessionId);
-      return { ...outcome, runtime: await runtimeStatus() };
+      const id = payload.sessionId;
+      if (!id || await activeId() !== id) return { ok: false, code: "SESSION_CHANGED", message: "会话已切换，请刷新后再操作；没有新建会话。" };
+      const engine = system();
+      const runner = handoff();
+      const settings = normalize(await pi.plugin.getSettings());
+      const listed = await pi.desktop.invoke({ operation: "session/list", args: [] });
+      const row = Array.isArray(listed?.sessions) ? listed.sessions.find(item => (item?.id || item?.sessionId) === id) : null;
+      if (!row) return { ok: false, code: "SESSION_SUMMARY_UNAVAILABLE", message: "无法核对原会话信息，未发起交接。" };
+      const telemetry = await readSystemTelemetry(id);
+      const identity = row.providerId && row.modelId ? { configuredProviderId: row.providerId, id: row.modelId } : telemetry.model;
+      const mode = handoffMode(identity, settings);
+      if (mode === "pending" || settings.handoffModels && (!row.providerId || !row.modelId)) return { ok: false, code: "MODEL_UNCONFIRMED", message: "尚未核对原会话的供应商和模型，未发起交接。" };
+      if (await activeId() !== id) return { ok: false, code: "SESSION_CHANGED", message: "会话已切换，未发起交接。" };
+      if (engine.isBusy(id) || runner.isRunning(id)) return { ok: false, code: "AGENT_BUSY", message: "原会话正在准备交接或压缩，请勿重复操作。" };
+      if (mode === "handoff" && !loaded) return { ok: false, code: "UNLOADED", message: "插件尚未监听回合事件，请重新加载插件。" };
+      const work = runner.run(id, { force: true, reason: mode === "handoff" ? "handoff" : "limit", ...(mode === "handoff" ? {
+        canContinue: async summary => loaded && handoffMode({ configuredProviderId: summary.providerId, id: summary.modelId }, normalize(await pi.plugin.getSettings())) === "handoff",
+      } : {}) }).then(async outcome => {
+        engine.invalidate(id);
+        if (outcome.ok) await engine.markHandedOff(id, await readSystemTelemetry(id).catch(() => telemetry), outcome);
+        else if (mode === "handoff" && loaded && outcome.retryable === false) await engine.markHandoffFailed(id, outcome, settings);
+        return outcome;
+      });
+      if (mode !== "handoff") return { ...await work, runtime: await runtimeStatus() };
+      // 面板 RPC 有 30 秒上限；原会话的工具回合在后台等待匹配的宿主终态。
+      void work.then(async outcome => {
+        if (loaded) await pi.ui?.showToast?.(outcome.message, outcome.ok ? "info" : "warn");
+      }).catch(() => {});
+      return { ok: true, code: "HANDOFF_PREPARING", message: "已开始准备交接：先在原会话生成并校验 HANDOFF.md，再开启继续会话。" };
     }
     if (channel === "guard.compact") {
       if (!payload || typeof payload.sessionId !== "string") throw new Error("请刷新并确认目标会话。");
@@ -263,7 +284,10 @@ async function onPanelInvoke(channel, payload) {
     throw new Error("不支持的插件接口。");
   } catch (error) { return { ok: false, code: error.code || "GUARD_ERROR", message: error instanceof Error ? error.message : "插件操作失败。" }; }
 }
-function turnEnded(event) { if (loaded) void system().onTurnEnded(event).catch(() => {}); }
+function turnEnded(event) {
+  if (handoffRunner?.receiveTurnEnded(event)) return;
+  if (loaded) void system().onTurnEnded(event).catch(() => {});
+}
 async function openManagement() {
   try {
     const id = await activeId();
@@ -302,7 +326,7 @@ async function onUnload() {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = null;
   engine?.dispose(); engine = null;
-  handoffRunner = null;
+  handoffRunner?.dispose(); handoffRunner = null;
   bindings?.dispose(); bindings = null;
   await Promise.all([...registeredAgentTools].map(async name => {
     try { await pi.agent?.unregisterTool?.(name); } catch { /* 工具可能已由宿主卸载。 */ }

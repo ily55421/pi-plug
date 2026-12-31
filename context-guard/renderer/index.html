@@ -12,7 +12,7 @@
   <main class="shell">
     <header class="topbar">
       <div class="brand"><span class="brand-icon" aria-hidden="true">↗</span><span><span data-i18n="brand">续航压缩</span> <small>CONTEXT GUARD</small></span></div>
-      <span class="version">v0.10.0</span>
+      <span class="version">v0.10.1</span>
     </header>
     <section class="hero">
       <div><p class="eyebrow">LESS CONTEXT. MORE CONTINUITY.</p><h1 data-i18n="title">让长对话，继续。</h1><p class="intro" data-i18n="intro">在右侧管理自动压缩规则，查看当前会话状态，并按需手动压缩。</p></div>
@@ -50,7 +50,7 @@
           <div id="sourceModelChips" class="chips" role="list" aria-label="已选主模型"></div>
         </div>
         <p id="sourceMultiHint" class="field-note" data-i18n="sourceMultiHint">用下拉选择模型加入上方单元格，可重复添加多个；点单元格里的 × 可移除。留空表示所有主模型（系统模式），任意一项匹配都会触发轮次压缩。</p>
-        <p id="handoffModelsHint" class="field-note" data-i18n="handoffModelsHint">点主模型单元格里的“交接”开关可切换交接模式：这类提供方会拒绝无工具摘要请求（系统摘要压缩必然失败），插件不再调用压缩，达到轮次或占用率阈值后新建继续会话并交接。</p>
+        <p id="handoffModelsHint" class="field-note" data-i18n="handoffModelsHint">为拒绝无工具摘要请求的模型开启交接模式。达阈值后先在原会话写好并校验 HANDOFF.md，再启动继续会话。</p>
         <p id="sourceDetail" class="field-note mono">不限定主模型，使用当前会话的系统压缩。</p>
         <label for="sourceApi" data-i18n="protocol">主模型协议</label>
         <input id="sourceApi" list="apis" type="text" maxlength="256" value="" spellcheck="false" disabled>

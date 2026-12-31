@@ -24,9 +24,9 @@
     mainModel: "Main models", allModels: "All main models (system mode)", choose: "Select a configured model", choosePicker: "Choose a model to add", removeModel: "Remove", allModelsHint: "Use system compaction with any current main model.", protocol: "Main model API protocol",
     sourceMultiHint: "Pick a model in the dropdown to add it to the cells above; add as many as you need and remove any with ×. Leave it empty to cover every main model in system mode. Any match triggers request-count compaction.",
     sourceCount: "{count} main model(s) added; any match triggers request-count compaction.", sourceLimit: "Up to 24 main models.", chooseMainModel: "Advanced mode needs at least one main model.",
-    handoffModelsHint: "Click the Handoff toggle inside a main-model cell to switch modes: providers like this reject tool-less summary requests, so the plugin stops compacting and instead creates a continuation session at the request or context threshold.", handoffBadge: "Handoff", handoffEnable: "Enable handoff mode for", handoffDisable: "Disable handoff mode for",
-    handoffOnTitle: "Handoff mode: no summary compaction; at the threshold a continuation session is created. Click to turn off.", handoffOffTitle: "Handoff mode off: host summary compaction applies. Click to turn on for providers that reject tool-less requests.", handoffCount: "{count} in handoff mode",
-    handoffNoCompactHint: "This model's provider rejects tool-less summary requests, so compaction cannot work. A continuation session is created at the threshold; you can also click Create continuation session.", handoffReady: "Handoff mode", handoffDue: "Handoff due", handoffBlocked: "Handoff disabled",
+    handoffModelsHint: "Enable Handoff for providers that reject tool-less summary requests. At the threshold the original session writes HANDOFF.md; a continuation starts only after verification.", handoffBadge: "Handoff", handoffEnable: "Enable handoff mode for", handoffDisable: "Disable handoff mode for",
+    handoffOnTitle: "Handoff mode: verify HANDOFF.md before starting a continuation. Click to turn off.", handoffOffTitle: "Handoff mode off: host summary compaction applies. Click to turn on for providers that reject tool-less requests.", handoffCount: "{count} in handoff mode",
+    handoffNoCompactHint: "This model uses HANDOFF.md instead of compaction. Write and verify the file before starting the continuation.", handoffReady: "Handoff mode", handoffDue: "Handoff due", handoffBlocked: "Handoff disabled", handoffPreparing: "Preparing HANDOFF.md",
     protocolHint: "Optional note only. The host may choose a different runtime API identifier; it does not affect automatic compaction.", compressionModel: "Compression model",
     compressionHint: "Advanced mode requires the full native SDK and a main model, API protocol and summary model. Use system mode in regular PI-Desktop. Summaries incur normal model usage.",
     threshold: "Compress at request", thresholdHint: "The default is request 90, before the next model call. Leave headroom before the 100-request limit.", rounds: "requests", contextThreshold: "Context usage trigger", contextUsage: "Context usage", contextHint: "When the configured percentage is reached, system compaction applies to any main model; model selection only scopes the request-count rule.",
@@ -53,9 +53,9 @@
     enabled: "已启用", disabled: "未启用", allModelsHint: "不限定主模型，使用当前会话的系统压缩。", choose: "选择已配置的模型", choosePicker: "选择模型加入列表", removeModel: "移除", preview: "当前为界面预览。请在 PI-Desktop 中打开本插件以配置规则和操作当前会话。",
     sourceMultiHint: "用下拉选择模型加入上方单元格，可重复添加多个；点单元格里的 × 可移除。留空表示所有主模型（系统模式），任意一项匹配都会触发轮次压缩。",
     sourceCount: "已加入 {count} 个主模型；任意一个匹配即按轮次阈值压缩。", sourceLimit: "最多 24 个主模型。", chooseMainModel: "高级模式请至少选择一个主模型。",
-    handoffModelsHint: "点主模型单元格里的“交接”开关可切换交接模式：这类提供方会拒绝无工具摘要请求（系统摘要压缩必然失败），插件不再调用压缩，达到轮次或占用率阈值后新建继续会话并交接。", handoffBadge: "交接", handoffEnable: "为以下模型开启交接模式：", handoffDisable: "关闭以下模型的交接模式：",
-    handoffOnTitle: "交接模式已开启：不做摘要压缩，达到阈值后新建继续会话交接。点击关闭。", handoffOffTitle: "交接模式未开启：按系统摘要压缩规则处理。若该提供方拒绝无工具请求，点此开启交接。", handoffCount: "{count} 个交接模式",
-    handoffNoCompactHint: "该模型提供方拒绝无工具摘要请求，摘要压缩必然失败；达到阈值后会新建继续会话并交接，也可点“新建继续会话”。", handoffReady: "交接模式", handoffDue: "等待交接", handoffBlocked: "交接已关闭",
+    handoffModelsHint: "为拒绝无工具摘要请求的模型开启交接模式。达到轮次或占用率阈值后，原会话先写 HANDOFF.md，校验成功才开启继续会话。", handoffBadge: "交接", handoffEnable: "为以下模型开启交接模式：", handoffDisable: "关闭以下模型的交接模式：",
+    handoffOnTitle: "交接模式已开启：不做摘要压缩，先校验 HANDOFF.md 再开启继续会话。点击关闭。", handoffOffTitle: "交接模式未开启：按系统摘要压缩规则处理。若该提供方拒绝无工具请求，点此开启交接。", handoffCount: "{count} 个交接模式",
+    handoffNoCompactHint: "该模型不做摘要压缩。插件会先在原会话生成并校验 HANDOFF.md，成功后才开启继续会话。", handoffReady: "交接模式", handoffDue: "等待交接", handoffBlocked: "交接已关闭", handoffPreparing: "正在准备 HANDOFF.md",
     changed: "有未保存的更改", saved: "已保存 · 运行状态以会话事件为准", saving: "保存中…", localOnly: "配置仅保存在本机", refresh: "刷新状态（保留未保存配置）", retry: "重试加载配置与会话",
     unavailable: "当前不可用", waiting: "等待会话状态", waitingHint: "连接当前会话后显示插件计数。", notMatched: "未匹配规则", ready: "就绪", queued: "压缩已排队", busy: "会话忙碌", compacting: "正在压缩", success: "压缩已完成", cooldown: "自动重试已暂停", error: "操作失败", stopped: "已停止", unsupported: "当前模式不可用",
     reloadRequired: "需重启 Agent 扩展", runtimeVersion: "实际运行扩展", telemetryUpdated: "扩展采样时间", restartHint: "安装新版后请完整退出并重启 PI-Desktop，再继续原会话；只关闭面板不会刷新 Agent 扩展。",
@@ -288,9 +288,10 @@
     else if (phase === "busy" || currentRuntime.running === true) hint = "busyHint";
     else if (!currentRuntime.systemAvailable) hint = currentRuntime.capability === "permissionRequired" ? "permissionHint" : "systemUnavailable";
     $("compactHint").textContent = t(hint);
-    $("handoff").disabled = !bridge?.invoke || !initialized || !currentRuntime.sessionId || compactPending || handoffPending || currentRuntime.systemAvailable !== true;
-    $("handoff").textContent = t(handoffPending ? "handoffPending" : "handoff");
-    $("handoffHint").textContent = currentRuntime.handoff?.sessionId ? `${t("handoffDone")} ${currentRuntime.handoff.sessionId}` : t("handoffHint");
+    const preparing = phase === "handoffPreparing";
+    $("handoff").disabled = !bridge?.invoke || !initialized || !currentRuntime.sessionId || compactPending || handoffPending || preparing || currentRuntime.running === true || currentRuntime.systemAvailable !== true;
+    $("handoff").textContent = t(preparing ? "handoffPreparing" : handoffPending ? "handoffPending" : "handoff");
+    $("handoffHint").textContent = preparing || phase === "cooldown" && handoffMode ? currentRuntime.message : currentRuntime.handoff?.delivered ? `${t("handoffDone")} ${currentRuntime.handoff.sessionId}` : t(handoffMode ? "handoffNoCompactHint" : "handoffHint");
     compatibility();
   }
   function applySettings(settings) {
@@ -321,7 +322,7 @@
     const status = currentRuntime;
     const phase = status.phase || "waiting";
     $("phase").textContent = t(phase);
-    $("statusDot").className = `dot ${["error", "cooldown", "unsupported", "reloadRequired", "notMatched", "waitingIdentity", "handoffBlocked"].includes(phase) ? "error" : ["ready", "queued", "success", "compacting", "handedOff", "handoffReady", "handoffDue"].includes(phase) ? "active" : ""}`;
+    $("statusDot").className = `dot ${["error", "cooldown", "unsupported", "reloadRequired", "notMatched", "waitingIdentity", "handoffBlocked"].includes(phase) ? "error" : ["ready", "queued", "success", "compacting", "handedOff", "handoffReady", "handoffDue", "handoffPreparing"].includes(phase) ? "active" : ""}`;
     $("count").textContent = Number.isInteger(status.count) ? `${status.countExact === false ? "≈" : ""}${status.count}` : "—";
     $("count").title = t("approximate");
     const max = Number.isInteger(status.threshold) ? status.threshold : saved?.threshold || 90;
@@ -540,7 +541,8 @@
     updateControls();
     try {
       const result = await invoke("guard.handoff", { sessionId });
-      if (result.runtime) setRuntime(result.runtime);
+      if (result.runtime?.sessionId === currentRuntime.sessionId) setRuntime(result.runtime);
+      else if (result.code === "HANDOFF_PREPARING" && currentRuntime.sessionId === sessionId) setRuntime({ ...currentRuntime, phase: "handoffPreparing", message: result.message });
       notice(result.message || t("handoffHint"));
     } catch (error) {
       notice(error.message, true);

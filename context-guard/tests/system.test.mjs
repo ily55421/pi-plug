@@ -357,7 +357,9 @@ test("交接模式达轮次阈值：不调用宿主压缩，空闲后只交接�
   assert.equal(result.code, "HANDOFF_STARTED"); assert.equal(result.ok, true);
   assert.equal(f.compacts.length, 0, "交接模式绝不调用 agent/compact");
   assert.equal(f.calls.some(call => call.operation === "agent/compact"), false);
-  assert.equal(f.handoffs.length, 1); assert.deepEqual(f.handoffs[0][1], { reason: "handoff" });
+  assert.equal(f.handoffs.length, 1); assert.equal(f.handoffs[0][1].reason, "handoff");
+  assert.equal(await f.handoffs[0][1].canContinue({ providerId: HANDOFF_SERVICE, modelId: HANDOFF_MODEL }), true);
+  assert.equal(await f.handoffs[0][1].canContinue({ providerId: "other", modelId: HANDOFF_MODEL }), false);
   assert.equal(countOf(f.telemetry(), f.control()), 0); assert.equal(f.control().baseSerial, 2);
   assert.ok(Number.isFinite(f.control().handoffAt));
   const status = await f.engine.snapshot("hs");
@@ -404,15 +406,22 @@ test("交接失败进入冷却并有限重试，身份待核对时既不压缩�
   failing.advance(20000);
   assert.equal((await failing.engine.probe("hs")).code, "HANDOFF_STARTED");
   assert.equal(failing.compacts.length, 0);
-  // 供应商身份尚未绑定（custom 且没有 configuredProviderId）：不调用宿主压缩，到阈值直接按交接兜底。
+  // 供应商身份尚未绑定时，达到阈值也不能压缩或交接。
   const pending = handoffFixture({ threshold: 98 });
   pending.setTelemetry({ requestSerial: 1, contextUsage: { percent: 30 }, contextObservedAt: 10 ** 9, model: { provider: "custom", id: HANDOFF_MODEL, api: "openai-responses" } });
   assert.equal(await pending.engine.probe("hs"), undefined);
   const waiting = await pending.engine.snapshot("hs");
   assert.equal(waiting.phase, "waitingIdentity"); assert.equal(waiting.handoffMode, true);
   pending.setTelemetry({ contextUsage: { tokens: 85, contextWindow: 100, percent: 85 }, contextObservedAt: 10 ** 9 + 10 });
-  assert.equal((await pending.engine.probe("hs")).code, "HANDOFF_STARTED");
-  assert.equal(pending.compacts.length, 0);
+  assert.equal((await pending.engine.probe("hs")).code, "MODEL_UNCONFIRMED");
+  assert.equal(pending.compacts.length, 0); assert.equal(pending.handoffs.length, 0);
+});
+test("交接模型仅因硬上限触发时也必须走文件准备，不走普通兜底", async () => {
+  const f = handoffFixture({ threshold: 98 });
+  f.setTelemetry({ limitExceeded: true, limitAt: 5000 });
+  assert.equal((await f.engine.probe("hs")).code, "HANDOFF_STARTED");
+  assert.equal(f.handoffs[0][1].reason, "handoff");
+  assert.equal(f.compacts.length, 0);
 });
 test("交接模式扩展：绝不请求 ctx.compact，宿主自行发起的摘要被取消，交接后重建计数", async () => {
   const settings = { ...config.DEFAULTS, enabled: true, threshold: 2, handoffModels: HANDOFF_RULE };

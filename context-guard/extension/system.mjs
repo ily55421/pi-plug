@@ -126,9 +126,9 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
     if (mode === "handoff") {
       if (due(state, settings)) {
         const usage = Number.isFinite(state.contextUsage?.percent) ? `、上下文 ${Math.round(state.contextUsage.percent)}%` : "";
-        return ["handoffDue", `当前模型不支持摘要压缩：已达交接阈值（${Math.max(0, state.requestSerial - state.checkpointSerial)}/${settings.threshold} 轮${usage}），空闲后新建继续会话并交接。`];
+        return ["handoffDue", `已达交接阈值（${Math.max(0, state.requestSerial - state.checkpointSerial)}/${settings.threshold} 轮${usage}），原会话空闲后先生成 HANDOFF.md。`];
       }
-      return ["handoffReady", `当前模型不支持摘要压缩：已停用系统摘要压缩，达到 ${settings.threshold} 轮或 ${settings.contextThreshold}% 后新建继续会话交接。`];
+      return ["handoffReady", `当前模型不做摘要压缩：达到 ${settings.threshold} 轮或 ${settings.contextThreshold}% 后先生成 HANDOFF.md，再开启继续会话。`];
     }
     const contextThresholdDue = usageDue(state, settings);
     const issue = matchingIssue(model, settings, contextThresholdDue);
@@ -221,7 +221,7 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
         state.queued = false; state.queuedAt = null; autoRequests.delete(state.sessionId);
         const phase = mode === "handoff" ? "handoffReady" : "waitingIdentity";
         const message = mode === "handoff"
-          ? "已取消宿主摘要压缩：当前模型提供方拒绝无工具请求，达到阈值后将新建继续会话交接。"
+          ? "已取消宿主摘要压缩：当前模型提供方拒绝无工具请求，交接前须在原会话生成 HANDOFF.md。"
           : "正在核对会话的供应商身份，已取消本次摘要压缩。";
         return report(ctx, state, settings, phase, message).then(() => ({ cancel: true }));
       }

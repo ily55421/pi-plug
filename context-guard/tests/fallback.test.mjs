@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHandoffRunner, handoffText } from "../fallback.cjs";
+import { mkdtemp, writeFile, readFile, rm, link } from "node:fs/promises";
+import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
+import { preparationText } from "../handoff-file.cjs";
 
 const SUMMARY = { id: "src", title: "修复插件", mode: "agent", projectPath: "E:\\work\\repo", providerId: "svc-uuid", modelId: "gpt-6.1-sol" };
 
@@ -120,11 +124,132 @@ test("交接文本按上限类型区分原因，且不含凭据或正文", () =>
     assert.equal(/api[_ -]?key|bearer|token=/i.test(text), false);
   }
 });
-test("交接模式文本说明提供方拒绝无工具请求、别在原会话继续，并提示先读 HANDOFF.md", () => {
-  const text = handoffText("s1", "handoff");
-  assert.match(text, /拒绝无工具请求/);
-  assert.match(text, /不要继续在原会话里发新任务/);
-  assert.match(text, /HANDOFF\.md/);
+test("交接模式的新会话必须读回本次文件，不再盲目自查", () => {
+  const text = handoffText("s1", "handoff", "fixture-id");
+  assert.match(text, /不要在原会话里继续堆积上下文/);
+  assert.match(text, /必须使用读取工具打开 HANDOFF\.md/);
+  assert.match(text, /context-guard:fixture-id/);
+  assert.doesNotMatch(text, /git status|如果项目根目录已有/);
   assert.match(handoffText("s1", "limit"), /HANDOFF\.md/);
   assert.equal(/api[_ -]?key|bearer|token=/i.test(text), false);
+});
+
+async function staged(t, behavior = {}) {
+  const projectPath = await mkdtemp(join(process.env.PI_SCRATCH_DIR, "context-guard-handoff-"));
+  const file = join(projectPath, "HANDOFF.md");
+  const calls = [];
+  const row = { ...SUMMARY, projectPath };
+  let control = {};
+  let started;
+  const preparing = new Promise(resolve => { started = resolve; });
+  const complete = (turnId = "prep", reason = "completed", sessionId = "src") => runner.receiveTurnEnded({ sessionId, turnId, reason });
+  const runner = createHandoffRunner({
+    preparationTimeoutMs: behavior.timeout ?? 2000,
+    readTelemetry: async () => ({}), readControl: async () => control,
+    writeControl: async (_id, value) => { control = value; },
+    invoke: async (operation, args) => {
+      calls.push([operation, args[0]]);
+      if (operation === "session/list") return { sessions: [row, { ...row, id: "other" }] };
+      if (operation === "agent/getStatus") return { status: { isRunning: behavior.busy ?? false } };
+      if (operation === "agent/prompt" && args[0].sessionId === "src") {
+        started(args[0].content);
+        if (behavior.early) {
+          await writeFile(file, fixtureDocument(args[0].content));
+          complete();
+        }
+        if (behavior.noAck) return new Promise(() => {});
+        return behavior.ack ?? { accepted: true, turnId: "prep" };
+      }
+      if (operation === "session/create") {
+        assert.match(await readFile(file, "utf8"), /下一步立刻执行/);
+        return { session: { id: "dst" } };
+      }
+      if (operation === "agent/prompt" && args[0].sessionId === "dst") return { accepted: true };
+      if (operation === "session/open") return {};
+      assert.fail(`unexpected ${operation}`);
+    },
+  });
+  t.after(async () => { runner.dispose(); await rm(projectPath, { recursive: true, force: true }); });
+  return { runner, calls, complete, preparing, file, row, control: () => control,
+    begin: options => runner.run("src", { reason: "handoff", ...options }), created: () => calls.filter(([name]) => name === "session/create") };
+}
+
+function fixtureDocument(prompt, { stale = false, partial = false } = {}) {
+  const marker = stale ? "<!-- context-guard:old -->" : prompt.match(/^<!-- context-guard:.+ -->$/m)[0];
+  const headings = preparationText("fixture").split("\n").filter(line => line.startsWith("## "));
+  return [marker, "# 任务交接单", ...headings.map((line, i) => `${line}\n${partial && i === 3 ? "" : "- 继续验证本次修改"}\n`)].join("\r\n");
+}
+
+test("文件写入后仍等待对应的成功终态，再按同项目同模型启动续接", async t => {
+  const f = await staged(t);
+  const work = f.begin();
+  const prompt = await f.preparing;
+  assert.match(prompt, /使用写文件工具/);
+  await writeFile(f.file, fixtureDocument(prompt));
+  assert.equal(f.begin(), work, "同一原会话只运行一条交接链路");
+  assert.equal((await f.runner.run("other", { reason: "handoff" })).code, "HANDOFF_FILE_BUSY");
+  f.complete("other-turn"); f.complete("prep", "completed", "other");
+  await setImmediate();
+  assert.equal(f.created().length, 0);
+  f.complete();
+  assert.equal((await work).ok, true);
+  assert.deepEqual(f.created()[0][1], { title: "修复插件（继续）", mode: "agent", projectPath: f.row.projectPath, providerId: f.row.providerId, modelId: f.row.modelId });
+  const destination = f.calls.find(([name, arg]) => name === "agent/prompt" && arg.sessionId === "dst")[1];
+  assert.ok(destination.content.includes(prompt.match(/^<!-- context-guard:.+ -->$/m)[0]));
+  assert.equal(f.control().handoff.file, "HANDOFF.md");
+});
+
+test("已接收提示不等于已交接：文件缺失、旧标记和空章节都不会建会话", async t => {
+  for (const testCase of ["missing", "stale", "partial"]) {
+    const f = await staged(t);
+    const work = f.begin();
+    const prompt = await f.preparing;
+    if (testCase !== "missing") await writeFile(f.file, fixtureDocument(prompt, { [testCase]: true }));
+    f.complete();
+    assert.equal((await work).code, "HANDOFF_FILE_UNVERIFIED", testCase);
+    assert.equal(f.created().length, 0);
+  }
+});
+
+test("拒绝、失败、超时、取消或规则改变均不创建新会话", async t => {
+  for (const [behavior, end, expected] of [
+    [{ ack: { accepted: false } }, null, "HANDOFF_PREPARATION_UNCONFIRMED"],
+    [{}, "error", "HANDOFF_PREPARATION_FAILED"],
+    [{}, "aborted", "HANDOFF_PREPARATION_FAILED"],
+    [{ timeout: 30 }, null, "HANDOFF_PREPARATION_TIMEOUT"],
+    [{ timeout: 30, noAck: true }, null, "HANDOFF_PREPARATION_TIMEOUT"],
+    [{}, "disabled", "CANCELLED"],
+    [{}, "disposed", "CANCELLED"],
+  ]) {
+    const f = await staged(t, behavior);
+    let enabled = true;
+    const work = f.begin({ canContinue: async () => enabled });
+    await f.preparing;
+    if (end === "disposed") f.runner.dispose();
+    else if (end === "disabled") { enabled = false; f.complete(); }
+    else if (end) f.complete("prep", end);
+    assert.equal((await work).code, expected);
+    f.complete();
+    assert.equal(f.created().length, 0);
+  }
+});
+
+test("先收到终态再收到提示回执也能正确交接", async t => {
+  const f = await staged(t, { early: true });
+  assert.equal((await f.begin()).ok, true);
+  assert.equal(f.created().length, 1);
+});
+
+test("项目根目录未确认或 HANDOFF.md 指向多重硬链接时不发送准备提示", async t => {
+  const f = await staged(t);
+  const root = f.row.projectPath;
+  f.row.projectPath = "relative";
+  assert.equal((await f.begin()).code, "HANDOFF_PATH_UNAVAILABLE");
+  f.row.projectPath = root;
+  const other = join(root, "other.md");
+  await writeFile(other, "保留", "utf8");
+  await link(other, f.file);
+  assert.equal((await f.begin()).code, "HANDOFF_PATH_UNAVAILABLE");
+  assert.equal(await readFile(other, "utf8"), "保留");
+  assert.equal(f.calls.some(([name]) => name === "agent/prompt" || name === "session/create"), false);
 });

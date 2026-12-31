@@ -51,12 +51,6 @@ function handoffDue(telemetry, settings, control = {}) {
   return limitDue(telemetry, settings, control) || handoffContextDue(telemetry, settings, control)
     || (count !== null && count >= settings.threshold);
 }
-function handoffReason(telemetry, settings, control = {}) {
-  const count = countOf(telemetry, control);
-  const countDue = count !== null && count >= settings.threshold;
-  const contextDueNow = handoffContextDue(telemetry, settings, control);
-  return limitDue(telemetry, settings, control) && !countDue && !contextDueNow ? "limit" : "handoff";
-}
 function createSystemEngine({ getSettings, readTelemetry, readControl, writeControl, getCapabilities, invoke, handoff = null, now = Date.now, delay = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   const flights = new Map();
   const cache = new Map();
@@ -98,7 +92,8 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
       return { ...base, phase: "unsupported", message: isNative ? "当前是 Native Pi 会话，请使用该会话自身的 /compact。" : capabilities.message };
     }
     if (mode === "pending" && settings.enabled) return { ...base, phase: "waitingIdentity", message: "正在核对当前会话的供应商身份；确认前不会压缩，也不会提前交接。" };
-    if (flights.has(sessionId)) return { ...base, phase: mode === "handoff" ? "handoffDue" : "compacting", message: mode === "handoff" ? "正在新建继续会话并发送交接指令；不做摘要压缩。" : "系统原生压缩执行中，主模型保持不变。" };
+    if (handoff?.isRunning?.(sessionId) || flights.has(sessionId) && mode === "handoff") return { ...base, phase: "handoffPreparing", message: "正在原会话准备并校验 HANDOFF.md；完成前不会启动新会话。" };
+    if (flights.has(sessionId)) return { ...base, phase: "compacting", message: "系统原生压缩执行中，主模型保持不变。" };
     try {
       const live = (await invoke("agent/getStatus", [sessionId]))?.status;
       if (!live || typeof live.isRunning !== "boolean") return { ...base, phase: "waiting", systemAvailable: false, message: "尚不能确认会话运行状态，请刷新后再压缩。" };
@@ -107,27 +102,27 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
         if (live.activity?.phase === "compacting") return { ...base, phase: "compacting", message: "系统正在压缩上下文。" };
         if (settings.enabled && !extensionCurrent) return { ...base, phase: "reloadRequired", message: "当前会话仍在运行旧版或尚未加载压缩扩展。安装新版后请完整退出并重启 PI-Desktop，再继续原会话；只关闭插件面板不会刷新 Agent。" };
         if (!settings.enabled) return { ...base, phase: "disabled", message: "自动规则已关闭，不会自动压缩。" };
-        if (mode === "handoff") return { ...base, phase: "handoffReady", message: "正在监测当前任务；当前模型不支持摘要压缩，达到交接阈值后会在任务结束时新建继续会话交接。" };
+        if (mode === "handoff") return { ...base, phase: "handoffReady", message: "正在监测当前任务；达阈值后将在空闲的原会话里先生成 HANDOFF.md，再启动续接会话。" };
         const issue = matchingIssue(t.model, settings, contextIsDue);
         if (issue) return { ...base, ...issue };
         return { ...base, phase: t.queued ? "queued" : "busy", message: t.queued ? "已请求在下一模型请求前压缩，等待宿主检查点确认。" : "正在监测当前任务，达到阈值后在模型请求边界提前压缩。" };
       }
     } catch { return { ...base, phase: "error", systemAvailable: false, message: "系统状态查询失败，请刷新后再试；仍可使用 /compact。" }; }
     if (mode === "handoff") {
+      if (control.blocked && control.settingsSignature === signature(settings) && (control.handoffBlockedAt || 0) > (control.handoffAt || 0)) {
+        return { ...base, phase: "cooldown", message: control.message || "上次交接未成功，已暂停自动重试；可在原会话检查后手动重试。" };
+      }
       if (!settings.enabled) return { ...base, phase: "disabled", message: "自动规则已关闭；该模型不做摘要压缩，需要交接时请点“新建继续会话”。" };
       if (!extensionCurrent) return { ...base, phase: "reloadRequired", message: "当前会话没有运行本版压缩扩展。请安装新版后完整退出并重启 PI-Desktop，再继续原会话；手动新建继续会话仍可使用。" };
-      if (control.blocked && control.settingsSignature === signature(settings) && (control.handoffBlockedAt || 0) > (control.handoffAt || 0)) {
-        return { ...base, phase: "cooldown", message: control.message || "上次交接未成功，已暂停自动重试；可稍后重试或手动新建会话。" };
-      }
       const due = handoffDue(t, settings, control);
-      if (control.handoff?.delivered === true && !due) return { ...base, phase: "handedOff", message: `已达交接阈值，已新建继续会话 ${control.handoff.sessionId} 并发送交接指令；原会话保留，请在新会话继续。` };
+      if (control.handoff?.delivered === true && !due) return { ...base, phase: "handedOff", message: control.handoff.file ? `已验证 HANDOFF.md，并启动继续会话 ${control.handoff.sessionId}；原会话保留。` : `已新建继续会话 ${control.handoff.sessionId} 并发送交接指令；原会话保留。` };
       if (due) {
         if (settings.newSessionFallback === false) return { ...base, phase: "handoffBlocked", message: "当前模型不支持摘要压缩，但“新建继续会话”兜底已关闭；请手动新建会话继续，不要在此会话继续堆积上下文。" };
         const percent = contextPercent(t);
         const usage = percent === null ? "" : `、上下文 ${Math.round(percent)}%`;
-        return { ...base, phase: "handoffDue", message: `当前模型不支持摘要压缩：已达交接阈值（${count === null ? "?" : count}/${settings.threshold} 轮${usage}），空闲后将新建继续会话并交接。` };
+        return { ...base, phase: "handoffDue", message: `已达交接阈值（${count === null ? "?" : count}/${settings.threshold} 轮${usage}），空闲后先生成 HANDOFF.md，验证后才开启继续会话。` };
       }
-      return { ...base, phase: "handoffReady", message: `当前模型不支持摘要压缩：已停用系统摘要压缩，达到 ${settings.threshold} 轮或 ${settings.contextThreshold}% 后新建继续会话交接。` };
+      return { ...base, phase: "handoffReady", message: `当前模型不做摘要压缩；达到 ${settings.threshold} 轮或 ${settings.contextThreshold}% 后先生成 HANDOFF.md，再开启继续会话。` };
     }
     if (control.phase === "success" && control.settingsSignature === signature(settings) && now() - control.updatedAt < 30000) return { ...base, phase: "success", message: control.message };
     if (!settings.enabled) return { ...base, phase: "disabled", message: "自动规则已关闭；仍可点击立即系统压缩。" };
@@ -151,7 +146,7 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
       ? latest.handoff
       : { ...(latest.handoff || {}), sessionId: outcome?.sessionId || latest.handoff?.sessionId || null, at: completedAt,
           opened: outcome?.opened === true, delivered: Boolean(outcome?.sessionId), reason: latest.handoff?.reason || "handoff" };
-    const next = { ...latest, handoff: record, phase: "success", blocked: false, retryAt: null, failureCount: 0, handoffBlockedAt: 0, settingsSignature,
+    const next = { ...latest, handoff: record, phase: "success", blocked: false, retryAt: null, failureCount: 0, handoffFailureCount: 0, handoffBlockedAt: 0, settingsSignature,
       baseSerial: numeric(current.requestSerial) ? current.requestSerial : (latest.baseSerial || 0),
       handoffAt: completedAt, handoffPercent: contextPercent(current), updatedAt: completedAt,
       message: outcome?.message || "已新建继续会话并发送交接指令；原会话保留，可随时查看。" };
@@ -163,6 +158,7 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     const capabilities = await getCapabilities();
     if (!capabilities.available || sessionId.startsWith("native-pi:")) return { ok: false, code: "UNSUPPORTED", message: capabilities.message || "此会话不能使用桌面系统压缩与交接。" };
     if (!automatic) return { ok: false, code: "HANDOFF_ONLY", message: "该模型提供方拒绝无工具摘要请求，摘要压缩必然失败；请使用“新建继续会话”交接。" };
+    if (modeOf(telemetry, settings) !== "handoff") return { ok: false, code: "MODEL_UNCONFIRMED", message: "尚未核对原会话的供应商，未发起交接。" };
     if (options.expectedSignature && options.expectedSignature !== sig) return { ok: false, code: "CANCELLED", message: "规则已经关闭或变更，未发起交接。" };
     if (!handoff || settings.newSessionFallback === false) {
       return handoffDue(telemetry, settings, previous)
@@ -180,19 +176,23 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
       const current = normalize(await getSettings());
       const fresh = await readTelemetry(sessionId) || {};
       if (disposed || signature(current) !== sig) return { ok: false, code: "CANCELLED", message: "规则已经关闭或变更，未发起交接。" };
-      if (modeOf(fresh, current) === "none") return { ok: false, code: "CANCELLED", message: "当前会话模型已不匹配交接列表，未发起交接。" };
+      if (modeOf(fresh, current) !== "handoff") return { ok: false, code: "CANCELLED", message: "当前会话模型已不匹配交接列表，未发起交接。" };
       if (!handoffDue(fresh, current, previous)) return { ok: false, code: "NOT_DUE", message: "本轮已交接或尚未达到阈值，跳过重复请求。" };
       await store(sessionId, { ...previous, phase: "handoff", blocked: false, settingsSignature: sig, updatedAt: now() });
-      const outcome = await handoff.run(sessionId, { reason: handoffReason(fresh, current, previous) });
+      const outcome = await handoff.run(sessionId, { reason: "handoff", canContinue: async summary => {
+        const saved = normalize(await getSettings());
+        return !disposed && signature(saved) === sig && handoffMode({ configuredProviderId: summary.providerId, id: summary.modelId }, saved) === "handoff";
+      } });
       if (outcome?.ok) {
-        await recordHandoff(sessionId, fresh, outcome, sig);
+        const latestTelemetry = await readTelemetry(sessionId).catch(() => null);
+        await recordHandoff(sessionId, latestTelemetry?.schemaVersion === 2 ? latestTelemetry : fresh, outcome, sig);
         return { ok: true, code: "HANDOFF_STARTED", handoff: outcome, message: outcome.message };
       }
       cache.delete(sessionId);
       const latest = await readControl(sessionId) || {};
       const code = String(outcome?.code || "HANDOFF_FAILED");
       const failureCount = (previous.settingsSignature === sig ? previous.handoffFailureCount || 0 : 0) + 1;
-      const retryable = !/PERMISSION|CONFIRMATION/.test(code);
+      const retryable = outcome?.retryable !== false && !/PERMISSION|CONFIRMATION/.test(code);
       const next = { ...latest, phase: "cooldown", blocked: true, handoffFailureCount: failureCount,
         retryAt: retryable && failureCount < 3 ? now() + 15000 * failureCount : null,
         handoffBlockedAt: now(), settingsSignature: sig, updatedAt: now(),
@@ -257,7 +257,7 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
   async function compact(sessionId, options = {}) {
     if (!validId(sessionId)) return { ok: false, code: "NO_SESSION", message: "请先打开目标会话。" };
     if (disposed) return { ok: false, code: "UNLOADED", message: "插件已卸载。" };
-    if (flights.has(sessionId)) return { ok: false, code: "AGENT_BUSY", message: "该会话已在压缩，请勿重复点击。" };
+    if (flights.has(sessionId) || handoff?.isRunning?.(sessionId)) return { ok: false, code: "AGENT_BUSY", message: "该会话已在压缩或准备交接，请勿重复操作。" };
     // 在第一个 await 之前加锁，阻止手动和自动请求重复执行。
     const operation = Promise.resolve().then(() => perform(sessionId, options));
     flights.set(sessionId, operation);
@@ -279,6 +279,14 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     if (!validId(sessionId)) return;
     const settings = normalize(await getSettings());
     await recordHandoff(sessionId, telemetry, outcome, signature(settings));
+  }
+  async function markHandoffFailed(sessionId, outcome, settings) {
+    if (disposed || signature(await getSettings()) !== signature(settings)) return;
+    const latest = await readControl(sessionId) || {};
+    const at = now();
+    try { await store(sessionId, { ...latest, phase: "cooldown", blocked: true, retryAt: null,
+      handoffBlockedAt: at, settingsSignature: signature(settings), updatedAt: at, message: outcome.message }); }
+    catch { /* 保留当前进程内的失败状态，不重复创建会话。 */ }
   }
   async function handoffStateOf(sessionId) {
     if (!validId(sessionId)) return "none";
@@ -334,6 +342,6 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     if (limit && result?.ok !== true) return withHandoff(sessionId, settings, result, "limit");
     return result;
   }
-  return { snapshot, compact, probe, onTurnEnded, markHandedOff, handoffStateOf, invalidate(sessionId) { cache.delete(sessionId); }, dispose() { disposed = true; } };
+  return { snapshot, compact, probe, onTurnEnded, markHandedOff, markHandoffFailed, handoffStateOf, isBusy: id => flights.has(id), invalidate(sessionId) { cache.delete(sessionId); }, dispose() { disposed = true; } };
 }
 module.exports = { createSystemEngine, countOf, contextDue, handoffContextDue, handoffDue, errorInfo };

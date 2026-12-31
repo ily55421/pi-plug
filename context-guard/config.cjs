@@ -1,6 +1,6 @@
 "use strict";
 
-const RUNTIME_VERSION = "0.10.0";
+const RUNTIME_VERSION = "0.10.1";
 // 多主模型列表：每行一项“供应商ID::完整模型ID”，任一匹配即按该主模型触发轮次压缩。
 const SOURCE_MODEL_SEPARATOR = "::";
 const SOURCE_MODEL_FIELD_MAX = 256;
