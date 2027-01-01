@@ -27,6 +27,7 @@
     handoffModelsHint: "Enable Handoff for providers that reject tool-less summary requests. At the threshold the original session writes HANDOFF.md; a continuation starts only after verification.", handoffBadge: "Handoff", handoffEnable: "Enable handoff mode for", handoffDisable: "Disable handoff mode for",
     handoffOnTitle: "Handoff mode: verify HANDOFF.md before starting a continuation. Click to turn off.", handoffOffTitle: "Handoff mode off: host summary compaction applies. Click to turn on for providers that reject tool-less requests.", handoffCount: "{count} in handoff mode",
     handoffNoCompactHint: "This model uses HANDOFF.md instead of compaction. Write and verify the file before starting the continuation.", handoffReady: "Handoff mode", handoffDue: "Handoff due", handoffBlocked: "Handoff disabled", handoffPreparing: "Preparing HANDOFF.md",
+    strategy: "Rollover strategy", strategyHint: "Rollover strategy is active: the plugin trims old completed turns instead of summarizing. Handoff models still write and verify HANDOFF.md before a continuation session starts.", strategyNote: "Host 0.25.2+: choose 续航滚动窗口（不摘要）· 续航压缩 in Settings → Context management → Compression strategy. Every session then trims old turns through the plugin window, the host summary checkpoint stops running, and long tasks no longer hit CONTEXT_COMPACTION_FAILED mid-task.",
     protocolHint: "Optional note only. The host may choose a different runtime API identifier; it does not affect automatic compaction.", compressionModel: "Compression model",
     compressionHint: "Advanced mode requires the full native SDK and a main model, API protocol and summary model. Use system mode in regular PI-Desktop. Summaries incur normal model usage.",
     threshold: "Compress at request", thresholdHint: "The default is request 90, before the next model call. Leave headroom before the 100-request limit.", rounds: "requests", contextThreshold: "Context usage trigger", contextUsage: "Context usage", contextHint: "When the configured percentage is reached, system compaction applies to any main model; model selection only scopes the request-count rule.",
@@ -56,6 +57,7 @@
     handoffModelsHint: "为拒绝无工具摘要请求的模型开启交接模式。达到轮次或占用率阈值后，原会话先写 HANDOFF.md，校验成功才开启继续会话。", handoffBadge: "交接", handoffEnable: "为以下模型开启交接模式：", handoffDisable: "关闭以下模型的交接模式：",
     handoffOnTitle: "交接模式已开启：不做摘要压缩，先校验 HANDOFF.md 再开启继续会话。点击关闭。", handoffOffTitle: "交接模式未开启：按系统摘要压缩规则处理。若该提供方拒绝无工具请求，点此开启交接。", handoffCount: "{count} 个交接模式",
     handoffNoCompactHint: "该模型不做摘要压缩。插件会先在原会话生成并校验 HANDOFF.md，成功后才开启继续会话。", handoffReady: "交接模式", handoffDue: "等待交接", handoffBlocked: "交接已关闭", handoffPreparing: "正在准备 HANDOFF.md",
+    strategy: "交接滚动", strategyHint: "交接滚动策略生效：上下文由插件滚动窗口裁剪旧轮次，不调用摘要压缩；交接模型仍会先写并校验 HANDOFF.md，再开启继续会话。", strategyNote: "宿主 0.25.2+：在 设置 → 上下文管理 → 压缩策略 选择“续航滚动窗口（不摘要）· 续航压缩”后，所有会话由插件滚动窗口裁剪旧轮次，宿主不再运行摘要检查点，长任务中途也不会再报 CONTEXT_COMPACTION_FAILED。",
     changed: "有未保存的更改", saved: "已保存 · 运行状态以会话事件为准", saving: "保存中…", localOnly: "配置仅保存在本机", refresh: "刷新状态（保留未保存配置）", retry: "重试加载配置与会话",
     unavailable: "当前不可用", waiting: "等待会话状态", waitingHint: "连接当前会话后显示插件计数。", notMatched: "未匹配规则", ready: "就绪", queued: "压缩已排队", busy: "会话忙碌", compacting: "正在压缩", success: "压缩已完成", cooldown: "自动重试已暂停", error: "操作失败", stopped: "已停止", unsupported: "当前模式不可用",
     reloadRequired: "需重启 Agent 扩展", runtimeVersion: "实际运行扩展", telemetryUpdated: "扩展采样时间", restartHint: "安装新版后请完整退出并重启 PI-Desktop，再继续原会话；只关闭面板不会刷新 Agent 扩展。",
@@ -277,13 +279,15 @@
     $("refresh").title = $("refresh").ariaLabel = t(initialized ? "refresh" : "retry");
     const phase = currentRuntime.phase;
     const handoffMode = currentRuntime.handoffMode === true;
-    $("compact").disabled = !initialized || !currentRuntime.systemAvailable || !currentRuntime.sessionId || compactPending || ["busy", "compacting"].includes(phase) || currentRuntime.running === true || handoffMode;
+    const strategyActive = currentRuntime.strategyActive === true;
+    $("compact").disabled = !initialized || !currentRuntime.systemAvailable || !currentRuntime.sessionId || compactPending || ["busy", "compacting"].includes(phase) || currentRuntime.running === true || handoffMode || strategyActive;
     $("compact").textContent = t(compactPending ? "compactPending" : "compact");
     let hint = "manualReady";
     if (!bridge?.invoke) hint = "preview";
     else if (!initialized) hint = "loadFirst";
     else if (!currentRuntime.sessionId) hint = "connectSession";
     else if (compactPending || phase === "compacting") hint = "compactingHint";
+    else if (strategyActive) hint = "strategyHint";
     else if (handoffMode) hint = "handoffNoCompactHint";
     else if (phase === "busy" || currentRuntime.running === true) hint = "busyHint";
     else if (!currentRuntime.systemAvailable) hint = currentRuntime.capability === "permissionRequired" ? "permissionHint" : "systemUnavailable";
@@ -322,7 +326,7 @@
     const status = currentRuntime;
     const phase = status.phase || "waiting";
     $("phase").textContent = t(phase);
-    $("statusDot").className = `dot ${["error", "cooldown", "unsupported", "reloadRequired", "notMatched", "waitingIdentity", "handoffBlocked"].includes(phase) ? "error" : ["ready", "queued", "success", "compacting", "handedOff", "handoffReady", "handoffDue", "handoffPreparing"].includes(phase) ? "active" : ""}`;
+    $("statusDot").className = `dot ${["error", "cooldown", "unsupported", "reloadRequired", "notMatched", "waitingIdentity", "handoffBlocked"].includes(phase) ? "error" : ["ready", "queued", "success", "compacting", "handedOff", "handoffReady", "handoffDue", "handoffPreparing", "strategy"].includes(phase) ? "active" : ""}`;
     $("count").textContent = Number.isInteger(status.count) ? `${status.countExact === false ? "≈" : ""}${status.count}` : "—";
     $("count").title = t("approximate");
     const max = Number.isInteger(status.threshold) ? status.threshold : saved?.threshold || 90;

@@ -29,9 +29,11 @@ function usageDue(state, settings) {
 function countDue(state, settings) { return state.requestSerial - state.checkpointSerial >= settings.threshold; }
 function due(state, settings) { return countDue(state, settings) || usageDue(state, settings) || settings.rescueOnLimit && state.limitExceeded; }
 
-export function createSystemTracker({ readSettings, readState = () => ({}), readControl = () => ({}), readBinding = () => null, publish, now = Date.now, isNative, autoRequests }) {
+export function createSystemTracker({ readSettings, readState = () => ({}), readControl = () => ({}), readBinding = () => null, publish, now = Date.now, isNative, autoRequests, strategyState = null }) {
   const sessions = new Map();
   const instanceId = randomUUID();
+  // 宿主选中本插件的滚动窗口策略后 activate() 会把它置为 true；此时宿主不再运行摘要检查点。
+  const strategyActive = () => strategyState?.active === true;
   function nativeContext(ctx) {
     if (isNative(ctx)) return true;
     try {
@@ -42,7 +44,10 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
   function modelFor(ctx, state) {
     let binding = null;
     try { binding = readBinding(state.sessionId); } catch { /* 身份未知时不扩大匹配范围。 */ }
-    return bindModel(ctx.model, state.sessionId, binding, now(), state.identityAfter || 0);
+    const bound = bindModel(ctx.model, state.sessionId, binding, now(), state.identityAfter || 0);
+    // 宿主上下文策略的 project() 拿不到会话模型；把最近一次解析结果留给策略里读取。
+    if (strategyState && typeof strategyState === "object") { strategyState.model = bound; strategyState.sessionId = state.sessionId; }
+    return bound;
   }
   function resetAfterCompact(state, at, serial) {
     state.lastCompactAt = at;
@@ -102,10 +107,12 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
       queued: state.queued, queuedAt: state.queuedAt, boundaryAvailable: typeof ctx.compact === "function",
       running: state.running, limitExceeded: state.limitExceeded, limitAt: state.limitAt,
       model, identityAfter: state.identityAfter || 0, handoffMode: mode === "handoff", handoffPending: mode === "pending",
+      contextStrategy: strategyActive(),
       threshold: settings.threshold, contextThreshold: settings.contextThreshold, lastCompactAt: state.lastCompactAt, updatedAt: now(), settingsSignature: signature(settings) };
     try {
       const usage = Number.isFinite(state.contextUsage?.percent) ? ` · ${Math.round(state.contextUsage.percent)}%` : "";
       const short = !settings.enabled ? "自动规则关闭"
+        : strategyActive() ? (mode === "handoff" ? `交接滚动策略 · ${snapshot.count}/${settings.threshold} 轮${usage}` : "交接滚动策略生效 · 由滚动窗口管理上下文")
         : mode === "pending" ? "等待供应商身份 · 不会自动压缩"
         : mode === "handoff" ? (due(state, settings) ? `已达交接阈值，等待空闲交接 · ${snapshot.count}/${settings.threshold} 轮${usage}` : `交接模式 · ${snapshot.count}/${settings.threshold} 轮${usage}`)
         : phase === "notMatched" ? "未匹配规则 · 不会自动压缩"
@@ -122,6 +129,17 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
     if (!settings.enabled) return ["disabled", "系统压缩可用，自动规则已关闭。"];
     const model = modelFor(ctx, state);
     const mode = handoffMode(model, settings);
+    if (strategyActive()) {
+      // 滚动窗口策略接管上下文：宿主检查点停机，插件不再因占用率请求压缩或提前交接，只保留轮次交接。
+      if (mode === "handoff") {
+        const count = Math.max(0, state.requestSerial - state.checkpointSerial);
+        if (count >= settings.threshold || settings.rescueOnLimit && state.limitExceeded) {
+          return ["handoffDue", `交接滚动策略生效：已达交接阈值（${count}/${settings.threshold} 轮），原会话空闲后先生成 HANDOFF.md；不调用摘要压缩。`];
+        }
+        return ["handoffReady", `交接滚动策略生效：上下文由滚动窗口处理，不调用摘要压缩；达到 ${settings.threshold} 轮后先生成 HANDOFF.md，再开启继续会话。`];
+      }
+      return ["strategy", "交接滚动策略生效：上下文由插件滚动窗口处理，不再请求宿主摘要压缩。"];
+    }
     if (mode === "pending") return ["waitingIdentity", "正在核对会话的供应商身份；确认前不会压缩，也不会提前交接。"];
     if (mode === "handoff") {
       if (due(state, settings)) {
@@ -139,6 +157,8 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
     return ["ready", typeof ctx.compact === "function" ? "正在监测模型轮次和上下文，在模型请求边界提前压缩。" : "正在监测，当前宿主仅支持任务空闲后系统压缩。"];
   }
   function requestBoundary(ctx, state, settings) {
+    // 滚动窗口策略生效：上下文由宿主调用本插件策略的 project() 管理，绝不请求宿主摘要压缩。
+    if (strategyActive()) return;
     const model = modelFor(ctx, state);
     // 交接模式或供应商身份待核对：绝不请求宿主摘要压缩——宿主摘要请求不带工具，会被这类提供方直接拒绝并中断会话。
     if (handoffMode(model, settings) !== "none") return;
@@ -215,6 +235,11 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
     session_before_compact(_event, ctx, raw) {
       const state = stateFor(ctx); if (!state) return;
       const settings = normalize(raw);
+      if (strategyActive()) {
+        // 插件策略生效时宿主的摘要路径已由策略的 project() 接管（不发起模型摘要请求），这里不取消，避免挡住手动检查点。
+        state.queued = false; state.queuedAt = null; autoRequests.delete(state.sessionId);
+        return report(ctx, state, settings, "compacting", "宿主正在按交接滚动策略整理检查点…").then(() => undefined);
+      }
       const mode = handoffMode(modelFor(ctx, state), settings);
       if (mode !== "none") {
         // 取消宿主自己发起的摘要（手动 /compact 或硬阈值触发）：这类提供方拒绝无工具请求，发出必然 400 并中断会话。

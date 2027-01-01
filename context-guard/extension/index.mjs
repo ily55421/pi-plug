@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import config from "../config.cjs";
 import historyStoreModule from "../history-store.cjs";
 import { PLUGIN_ID, registerGuard } from "./core.mjs";
+import { createRolloverStrategy } from "./context-strategy.mjs";
 import bindings from "../provider-binding.cjs";
 
 const { HistoryStore } = historyStoreModule;
@@ -51,6 +52,13 @@ function publish(status) {
   return operation;
 }
 export default function contextGuard(pi) {
+  // 与宿主“上下文策略”共享的会话状态：activate 由宿主在选中本插件策略时调用。
+  const strategyState = { active: false, model: null, sessionId: null };
+  // 宿主 0.25.2+ 才会提供 registerContextStrategy；旧宿主或未在 manifest 声明时会抛错，保留原有交接模式即可。
+  if (typeof pi.registerContextStrategy === "function") {
+    try { pi.registerContextStrategy(createRolloverStrategy({ readSettings, state: strategyState })); }
+    catch { /* 未声明策略或注册被拒绝：不影响原有系统压缩与交接逻辑。 */ }
+  }
   return registerGuard(pi, { readSettings, getStore: getHistoryStore, publish, readState: id => readPrivate("status", id),
-    readControl: id => readPrivate("system", id), readBinding });
+    readControl: id => readPrivate("system", id), readBinding, strategyState });
 }

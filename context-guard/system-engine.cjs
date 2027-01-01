@@ -51,6 +51,11 @@ function handoffDue(telemetry, settings, control = {}) {
   return limitDue(telemetry, settings, control) || handoffContextDue(telemetry, settings, control)
     || (count !== null && count >= settings.threshold);
 }
+// 滚动窗口策略生效时上下文由策略投影处理：不再按占用率交接，只保留轮次阈值与上限救援。
+function strategyHandoffDue(telemetry, settings, control = {}) {
+  const count = countOf(telemetry, control);
+  return limitDue(telemetry, settings, control) || (count !== null && count >= settings.threshold);
+}
 function createSystemEngine({ getSettings, readTelemetry, readControl, writeControl, getCapabilities, invoke, handoff = null, now = Date.now, delay = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   const flights = new Map();
   const cache = new Map();
@@ -76,20 +81,45 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     const count = countOf(t, control);
     const contextIsDue = contextDue(t, settings, control);
     const mode = modeOf(t, settings);
+    const strategyActive = t.contextStrategy === true && settings.compressionMode === "system";
     const handoffContextIsDue = handoffContextDue(t, settings, control);
     const lastCompactAt = Math.max(t.lastCompactAt || 0, control.lastCompactAt || 0) || null;
     const extensionCurrent = t.runtimeVersion === RUNTIME_VERSION && t.compressionMode === settings.compressionMode;
     const base = { sessionId, systemAvailable, capability: systemAvailable ? "system" : isNative && t.capability === "native" ? "native" : "permissionRequired", compressionMode: settings.compressionMode,
-      handoffMode: mode !== "none", handoffAvailable: mode === "handoff" && settings.newSessionFallback !== false,
+      handoffMode: mode !== "none", handoffAvailable: mode === "handoff" && settings.newSessionFallback !== false, strategyActive,
       runtimeVersion: t.runtimeVersion || null, expectedVersion: RUNTIME_VERSION, extensionCurrent, telemetryAt: t.updatedAt || null,
       count, countExact: t.countExact === true && numeric(t.requestSerial) && count !== null, threshold: settings.threshold, contextThreshold: settings.contextThreshold,
-      contextUsage: t.contextUsage || null, contextDue: mode === "none" ? contextIsDue : handoffContextIsDue, model: t.model || null, lastCompactAt, updatedAt: now(),
+      contextUsage: t.contextUsage || null, contextDue: mode === "none" ? contextIsDue : strategyActive ? false : handoffContextIsDue, model: t.model || null, lastCompactAt, updatedAt: now(),
       handoff: control.handoff || null, newSessionFallback: settings.newSessionFallback !== false };
     if (settings.compressionMode === "dedicated") return { ...base, capability: t.capability === "native" ? "native" : "unsupported", phase: t.capability === "native" ? t.phase || "waiting" : "unsupported", message: t.capability === "native" ? t.message : "当前桌面会话不支持独立摘要模型；请选择系统原生压缩，或直接点击立即系统压缩。" };
     if (!systemAvailable) {
       if (extensionCurrent && t.boundaryAvailable) return { ...base, capability: isNative ? "native" : "boundary", phase: t.phase || "ready", message: t.message || "模型请求边界压缩可用，手动桌面压缩接口不可用。" };
       if (settings.enabled && !extensionCurrent && !isNative) return { ...base, phase: "reloadRequired", message: "当前 Agent 尚未加载本版扩展；安装新版后请完整退出并重启 PI-Desktop。" };
       return { ...base, phase: "unsupported", message: isNative ? "当前是 Native Pi 会话，请使用该会话自身的 /compact。" : capabilities.message };
+    }
+    if (strategyActive) {
+      // 宿主已选中本插件的滚动窗口策略：经典摘要检查点停机（usesCheckpoints=false），这里只做状态展示与轮次交接。
+      if (mode === "none") {
+        if (!settings.enabled) return { ...base, phase: "disabled", message: "自动规则已关闭；上下文仍由交接滚动策略处理，不会调用摘要压缩。" };
+        return { ...base, phase: "strategy", message: "交接滚动策略生效：上下文由插件滚动窗口处理，不调用摘要压缩。" };
+      }
+      if (handoff?.isRunning?.(sessionId) || flights.has(sessionId)) return { ...base, phase: "handoffPreparing", message: "正在原会话准备并校验 HANDOFF.md；完成前不会启动新会话。" };
+      try {
+        const live = (await invoke("agent/getStatus", [sessionId]))?.status;
+        if (live && typeof live.isRunning === "boolean") base.running = live.isRunning;
+      } catch { /* 运行状态未知时仍按空闲展示，实际交接前会再次核对状态。 */ }
+      if (control.blocked && control.settingsSignature === signature(settings) && (control.handoffBlockedAt || 0) > (control.handoffAt || 0)) {
+        return { ...base, phase: "cooldown", message: control.message || "上次交接未成功，已暂停自动重试；可在原会话检查后手动重试。" };
+      }
+      if (!settings.enabled) return { ...base, phase: "disabled", message: "自动规则已关闭；该模型不做摘要压缩，需要交接时请点“新建继续会话”。" };
+      if (!extensionCurrent) return { ...base, phase: "reloadRequired", message: "当前会话没有运行本版压缩扩展。请安装新版后完整退出并重启 PI-Desktop，再继续原会话；手动新建继续会话仍可使用。" };
+      const due = strategyHandoffDue(t, settings, control);
+      if (control.handoff?.delivered === true && !due) return { ...base, phase: "handedOff", message: control.handoff.file ? `已验证 HANDOFF.md，并启动继续会话 ${control.handoff.sessionId}；原会话保留。` : `已新建继续会话 ${control.handoff.sessionId} 并发送交接指令；原会话保留。` };
+      if (due) {
+        if (settings.newSessionFallback === false) return { ...base, phase: "handoffBlocked", message: "已达轮次阈值，但“启用自动交接与上限兜底”已关闭；请手动新建会话继续。" };
+        return { ...base, phase: "handoffDue", message: `交接滚动策略生效：已达轮次阈值（${count === null ? "?" : count}/${settings.threshold} 轮），空闲后先生成 HANDOFF.md，验证后才开启继续会话。` };
+      }
+      return { ...base, phase: "handoffReady", message: `交接滚动策略生效：不调用摘要压缩；达到 ${settings.threshold} 轮后先生成 HANDOFF.md，再开启继续会话。` };
     }
     if (mode === "pending" && settings.enabled) return { ...base, phase: "waitingIdentity", message: "正在核对当前会话的供应商身份；确认前不会压缩，也不会提前交接。" };
     if (handoff?.isRunning?.(sessionId) || flights.has(sessionId) && mode === "handoff") return { ...base, phase: "handoffPreparing", message: "正在原会话准备并校验 HANDOFF.md；完成前不会启动新会话。" };
@@ -154,14 +184,15 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     return next;
   }
   // 交接模式：该模型提供方拒绝无工具请求，宿主摘要压缩必然 400，所以从不调用 agent/compact，只在阈值处交接。
-  async function performHandoff(sessionId, options, { telemetry, settings, sig, automatic, previous }) {
+  async function performHandoff(sessionId, options, { telemetry, settings, sig, automatic, previous, strategyActive = false }) {
     const capabilities = await getCapabilities();
     if (!capabilities.available || sessionId.startsWith("native-pi:")) return { ok: false, code: "UNSUPPORTED", message: capabilities.message || "此会话不能使用桌面系统压缩与交接。" };
     if (!automatic) return { ok: false, code: "HANDOFF_ONLY", message: "该模型提供方拒绝无工具摘要请求，摘要压缩必然失败；请使用“新建继续会话”交接。" };
     if (modeOf(telemetry, settings) !== "handoff") return { ok: false, code: "MODEL_UNCONFIRMED", message: "尚未核对原会话的供应商，未发起交接。" };
     if (options.expectedSignature && options.expectedSignature !== sig) return { ok: false, code: "CANCELLED", message: "规则已经关闭或变更，未发起交接。" };
     if (!handoff || settings.newSessionFallback === false) {
-      return handoffDue(telemetry, settings, previous)
+      const dueNow = strategyActive ? strategyHandoffDue(telemetry, settings, previous) : handoffDue(telemetry, settings, previous);
+      return dueNow
         ? { ok: false, code: "HANDOFF_DISABLED", message: "当前模型不支持摘要压缩，但“新建继续会话”兜底已关闭；请在面板开启或手动新建会话。" }
         : { ok: false, code: "NOT_DUE", message: "尚未达到交接阈值，跳过。" };
     }
@@ -177,7 +208,8 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
       const fresh = await readTelemetry(sessionId) || {};
       if (disposed || signature(current) !== sig) return { ok: false, code: "CANCELLED", message: "规则已经关闭或变更，未发起交接。" };
       if (modeOf(fresh, current) !== "handoff") return { ok: false, code: "CANCELLED", message: "当前会话模型已不匹配交接列表，未发起交接。" };
-      if (!handoffDue(fresh, current, previous)) return { ok: false, code: "NOT_DUE", message: "本轮已交接或尚未达到阈值，跳过重复请求。" };
+      const freshDue = fresh.contextStrategy === true ? strategyHandoffDue(fresh, current, previous) : handoffDue(fresh, current, previous);
+      if (!freshDue) return { ok: false, code: "NOT_DUE", message: "本轮已交接或尚未达到阈值，跳过重复请求。" };
       await store(sessionId, { ...previous, phase: "handoff", blocked: false, settingsSignature: sig, updatedAt: now() });
       const outcome = await handoff.run(sessionId, { reason: "handoff", canContinue: async summary => {
         const saved = normalize(await getSettings());
@@ -216,7 +248,10 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     const automatic = options.manual !== true;
     const previous = await controlOf(sessionId);
     const mode = modeOf(telemetry, settings);
-    if (mode !== "none") return performHandoff(sessionId, options, { telemetry, settings, sig, automatic, previous });
+    const strategyActive = telemetry.contextStrategy === true;
+    if (mode !== "none") return performHandoff(sessionId, options, { telemetry, settings, sig, automatic, previous, strategyActive });
+    // 滚动窗口策略生效时宿主不再接受插件发起的摘要压缩：普通模型直接不请求。
+    if (strategyActive) return { ok: false, code: "STRATEGY_ACTIVE", message: automatic ? "交接滚动策略生效，不需要宿主摘要压缩。" : "当前会话由交接滚动策略管理上下文；不会调用宿主摘要压缩。" };
     if (automatic && (!systemTriggerMatches(telemetry.model, settings, contextDue(telemetry, settings, previous)) || options.expectedSignature && options.expectedSignature !== sig)) return { ok: false, code: "CANCELLED", message: "规则已经关闭或变更，未发起系统压缩。" };
     const capabilities = await getCapabilities();
     if (!capabilities.available || sessionId.startsWith("native-pi:")) return { ok: false, code: "UNSUPPORTED", message: capabilities.message || "此会话不能使用桌面系统压缩。" };
@@ -310,8 +345,10 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     }
     const control = await controlOf(event.sessionId);
     const mode = modeOf(telemetry, settings);
+    const strategyActive = telemetry.contextStrategy === true;
+    if (strategyActive && mode === "none") return; // 滚动窗口策略接管上下文，普通模型无需任何压缩请求
     const count = countOf(telemetry, control);
-    const context = mode === "none" ? contextDue(telemetry, settings, control) : handoffContextDue(telemetry, settings, control);
+    const context = mode === "none" ? contextDue(telemetry, settings, control) : strategyActive ? false : handoffContextDue(telemetry, settings, control);
     const limit = limitDue(telemetry, settings, control);
     if (mode === "none" && event.reason === "error" && !limit && !context) return;
     if (!limit && !context && !(count !== null && count >= settings.threshold)) return;
@@ -333,9 +370,11 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     const telemetry = await readTelemetry(sessionId) || {};
     const control = await controlOf(sessionId);
     const mode = modeOf(telemetry, settings);
+    const strategyActive = telemetry.contextStrategy === true;
+    if (strategyActive && mode === "none") return; // 滚动窗口策略接管上下文，普通模型无需任何压缩请求
     const count = countOf(telemetry, control);
     const limit = limitDue(telemetry, settings, control);
-    const context = mode === "none" ? contextDue(telemetry, settings, control) : handoffContextDue(telemetry, settings, control);
+    const context = mode === "none" ? contextDue(telemetry, settings, control) : strategyActive ? false : handoffContextDue(telemetry, settings, control);
     if (!context && !limit && !(count !== null && count >= settings.threshold)) return;
     const result = await compact(sessionId, { expectedSignature: signature(settings) });
     if (mode !== "none") return result;
@@ -344,4 +383,4 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
   }
   return { snapshot, compact, probe, onTurnEnded, markHandedOff, markHandoffFailed, handoffStateOf, isBusy: id => flights.has(id), invalidate(sessionId) { cache.delete(sessionId); }, dispose() { disposed = true; } };
 }
-module.exports = { createSystemEngine, countOf, contextDue, handoffContextDue, handoffDue, errorInfo };
+module.exports = { createSystemEngine, countOf, contextDue, handoffContextDue, handoffDue, strategyHandoffDue, errorInfo };

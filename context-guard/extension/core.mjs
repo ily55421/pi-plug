@@ -52,10 +52,10 @@ function publicModel(model) { return model ? { provider: model.provider, id: mod
 function sessionId(ctx) { try { return ctx?.sessionManager?.getSessionId?.() || null; } catch { return null; } }
 
 // 依赖注入便于按真实事件契约测试；不调用 setModel，不更改会话绑定。
-export function registerGuard(pi, { readSettings, readState = () => ({}), readControl = () => ({}), readBinding = () => null, publish = async () => {}, now = Date.now, readArchive = async () => ({}), writeArchive = async () => {}, getStore }) {
+export function registerGuard(pi, { readSettings, readState = () => ({}), readControl = () => ({}), readBinding = () => null, publish = async () => {}, now = Date.now, readArchive = async () => ({}), writeArchive = async () => {}, getStore, strategyState = null }) {
   const sessions = new Map();
   const autoRequests = new Map();
-  const tracker = createSystemTracker({ readSettings, readState, readControl, readBinding, publish, now, isNative: nativeCapabilities, autoRequests });
+  const tracker = createSystemTracker({ readSettings, readState, readControl, readBinding, publish, now, isNative: nativeCapabilities, autoRequests, strategyState });
   const historyHooks = createHistoryHooks({ readSettings, readArchive, writeArchive, getStore, now });
   function stateFor(ctx) {
     const id = sessionId(ctx);

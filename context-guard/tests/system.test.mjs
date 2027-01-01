@@ -458,3 +458,58 @@ test("交接模式扩展：供应商身份未核对时不压缩也不显示监�
   assert.equal(telemetry.phase, "waitingIdentity"); assert.equal(telemetry.handoffPending, true);
   assert.deepEqual(await handlers.session_before_compact({}, ctx), { cancel: true });
 });
+
+// ---- 0.11.0 宿主上下文策略（续航滚动窗口）生效后的降档行为 ----
+test("滚动策略生效：交接模型不再请求 ctx.compact，宿主压缩钩子不取消，只用轮次阈值", async () => {
+  const settings = { ...config.DEFAULTS, enabled: true, threshold: 2, handoffModels: HANDOFF_RULE };
+  let telemetry = {}; const compacts = []; let clock = 1000;
+  const strategyState = { active: true, model: null, sessionId: null };
+  const ctx = { model: { provider: "custom", id: HANDOFF_MODEL, api: "openai-responses" },
+    sessionManager: { getSessionId: () => "strategy-s", getBranch: () => [], getLeafId: () => null },
+    modelRegistry: { find() {} }, getContextUsage: () => ({ percent: 88 }), compact: () => compacts.push("compact"),
+    isIdle: () => false, hasPendingMessages: () => false, ui: { setStatus() {} } };
+  const handlers = registerGuard({ on() {} }, { readSettings: () => settings, readState: () => telemetry, readControl: () => ({}),
+    readBinding: () => ({ sessionId: "strategy-s", providerId: HANDOFF_SERVICE, modelId: HANDOFF_MODEL, observedAt: 1000 }),
+    publish: async value => { telemetry = value; }, now: () => ++clock, strategyState });
+  await handlers.turn_start({ turnIndex: 0 }, ctx);
+  assert.equal(compacts.length, 0, "滚动策略生效时绝不请求 ctx.compact()");
+  assert.equal(telemetry.contextStrategy, true); assert.equal(telemetry.phase, "handoffReady");
+  assert.equal(strategyState.model.configuredProviderId, HANDOFF_SERVICE);
+  await handlers.turn_start({ turnIndex: 1 }, ctx);
+  assert.equal(compacts.length, 0);
+  assert.equal(telemetry.phase, "handoffDue", "策略模式仍按轮次阈值交接");
+  assert.equal(await handlers.session_before_compact({}, ctx), undefined, "策略生效后由 project() 接管，不取消手动检查点");
+});
+test("滚动策略生效：普通模型既不请求压缩也不报未匹配，阶段显示 strategy", async () => {
+  const settings = { ...config.DEFAULTS, enabled: true, threshold: 2, sourceModels: "" };
+  let telemetry = {}; const compacts = [];
+  const strategyState = { active: true, model: null, sessionId: null };
+  const ctx = { model: { provider: "custom", id: "gpt-6.1-sol", api: "openai-responses" },
+    sessionManager: { getSessionId: () => "strategy-plain", getBranch: () => [], getLeafId: () => null },
+    modelRegistry: { find() {} }, getContextUsage: () => ({ percent: 85 }), compact: () => compacts.push("compact"),
+    isIdle: () => false, hasPendingMessages: () => false, ui: { setStatus() {} } };
+  const handlers = registerGuard({ on() {} }, { readSettings: () => settings, readState: () => telemetry, readControl: () => ({}),
+    readBinding: () => null, publish: async value => { telemetry = value; }, now: () => 12345, strategyState });
+  await handlers.turn_start({ turnIndex: 0 }, ctx); await handlers.turn_start({ turnIndex: 1 }, ctx);
+  assert.equal(compacts.length, 0);
+  assert.equal(telemetry.phase, "strategy"); assert.equal(telemetry.contextStrategy, true);
+});
+test("引擎：滚动策略生效后不再按占用率交接，轮次阈值仍交接，普通模型不压缩", async () => {
+  const f = handoffFixture({ threshold: 2 });
+  f.setTelemetry({ contextStrategy: true, requestSerial: 1, contextUsage: { tokens: 85, contextWindow: 100, percent: 85 }, contextObservedAt: 10 ** 9 });
+  assert.equal(await f.engine.probe("hs"), undefined, "策略模式下占用率不再触发交接");
+  const ready = await f.engine.snapshot("hs");
+  assert.equal(ready.strategyActive, true); assert.equal(ready.contextDue, false); assert.equal(ready.phase, "handoffReady");
+  f.setTelemetry({ requestSerial: 2 });
+  assert.equal((await f.engine.probe("hs")).code, "HANDOFF_STARTED", "轮次阈值仍交接");
+  assert.equal(f.compacts.length, 0);
+  // 普通模型：策略接管上下文，不调用 agent/compact，手动压缩也被拒绝。
+  const plain = handoffFixture({ threshold: 2, sourceModels: "", handoffModels: "" });
+  plain.setTelemetry({ contextStrategy: true, requestSerial: 50, contextUsage: { tokens: 90, contextWindow: 100, percent: 90 }, contextObservedAt: 10 ** 9,
+    model: { provider: "custom", id: "gpt-6.1-sol", api: "openai-responses" } });
+  assert.equal(await plain.engine.probe("hs"), undefined);
+  const status = await plain.engine.snapshot("hs");
+  assert.equal(status.phase, "strategy"); assert.equal(status.strategyActive, true);
+  const manual = await plain.engine.compact("hs", { manual: true });
+  assert.equal(manual.code, "STRATEGY_ACTIVE"); assert.equal(plain.compacts.length, 0); assert.equal(plain.calls.length, 0);
+});
