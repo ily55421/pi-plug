@@ -2,6 +2,45 @@
 
 Context Guard 使用 PI-Desktop 原生压缩链路为长对话留出上下文空间。普通桌面会话在模型请求和工具结果边界检查阈值，通过 `ctx.compact()` 请求宿主压缩；空闲时可用 `agent/compact` 补执行。不切换主模型、不修改宿主设置。明确的上下文/轮次上限且压缩无法恢复时，可按设置新建继续会话并发送交接指令。
 
+## 0.15.0 变更重点：交接模型不再被提供方 100 次调用上限卡死
+- **事故原因**：单个长任务连续调用 205 个工具（103 轮模型请求），会话一直处于运行态，插件只能在本轮空闲后交接；而提供方按会话累计 `100 API calls` 硬上限，先一步返回 `PROVIDER_ERROR`。随后插件的 HANDOFF.md 准备回合还要在原会话调用模型 → 同样被上限拒绝 → 准备失败被标记冷却，原会话彻底卡住、不生效。
+- **预防：达到交接阈值即停用工具循环**（`tool_call` 钩子）：交接模式模型（含身份待核对）在 `count ≥ min(threshold, 80)` 时拦截所有工具调用，并提示模型“立即停止调用工具、用简短文字总结并结束本轮”。迫使当前轮尽快结束（空闲后准备回合才能运行），同时最多在 80 轮停下，给提供方 100 次会话调用上限留出 ≥20 次余量用于收尾与准备回合（写/读 HANDOFF.md）。
+  - 插件自己的交接准备回合通过 `before_agent_start` 的固定提示语前缀识别并放行工具（否则准备回合写不了 HANDOFF.md）。
+  - 普通模型不受该阈值限制；`new_context` 拦截保持不变。
+- **兜底：提供方会话调用上限已耗尽时的降级交接**：
+  - 扩展识别错误文本 `reached its limit of N API calls` / `API calls. Calls carry over`，置遥测 `providerCallsExhausted: true`（同时作为上限错误参与 `limitExceeded`）；引擎即使 `rescueOnLimit` 关闭或处于失败冷却，也按 `providerCallsDue` 触发交接（冷却不再阻挡）。
+  - `fallback.cjs` 读取遥测后跳过原会话准备回合（不再向额度耗尽的会话发 `agent/prompt`），由 `handoff-file.cjs` 的 `writeDegradedHandoff` 按同一标记与五章节格式写入 **“插件降级自查版 HANDOFF.md”**：明确标注插件无法读取对话正文、非原模型生成、已完成改动与已验证状态均标为“未核实/未验证”，要求新会话先向用户确认目标并自查项目；写后仍走 `verifyHandoffFile` 校验，再创建同项目同模型继续会话，续接提示改为降级措辞。
+- **对已卡住的旧会话**：安装 0.15.0 并完整重启后，在原会话点一次“继续”（这次请求仍会立刻报提供方上限，但扩展会捕获并写入 `providerCallsExhausted`），同一轮结束时插件即自动走降级交接：写入 HANDOFF.md 并开启新的继续会话。
+- 版本 0.15.0（manifest、`RUNTIME_VERSION`、面板）。
+
+## 0.14.0 变更重点：滚动策略只作用于交接模式模型
+- **按模型分流**：宿主设置里的插件策略是全局的，但 `project()` 与 `context` 钩子现在按当前会话模型判断：
+  - **交接模式模型**（`handoffModels` 命中，含身份待核对）：保持原行为——达到 `contextThreshold` 即滚动裁剪已完成前缀（`project`），并按 `contextThreshold` 触发六级兜底裁剪（`context` 钩子）；
+  - **其他普通模型**：**不再于 80% 阈值被滚动裁剪**；上下文原样发送，只有估算 token **超出窗口硬上限（100%）** 时，`context` 钩子才做一次应急裁剪（裁到窗口 85%），`project()` 只在此时充当最后一道 nonprofit 兜底。平时普通模型请求与改动前一致。
+- `planRollover` / `trimActiveTurnMessages` 支持 `triggerPercent`/`targetPercent` 覆盖，用于区分“交接模型按 `contextThreshold` 滚动”和“普通模型 100%→85% 应急”。
+- `new_context` 拦截：策略生效时对所有模型统一拦截（策略下宿主已停用摘要，调用它只会触发显式压缩空计划失败）。
+- 面板与快照文案更新：说明滚动窗口只作用于交接模式模型。
+- 注意：只要宿主“压缩策略”选中本插件策略，宿主对该应用的所有会话停用原生摘要压缩（宿主机制如此）；普通模型因此不再有模型摘要压缩，但平时不会被裁剪，仅在超出窗口时应急裁剪。想恢复普通模型的宿主摘要压缩，只能把宿主压缩策略改回“pi-desktop 压缩”（此时交接模型长任务风险回归）。
+- 版本 0.14.0（manifest、`RUNTIME_VERSION`、面板）。
+
+## 0.13.0 变更重点（六级兜底 + 拦截 new_context）
+- **拦截宿主 `new_context` 工具调用**（`tool_call` 钩子）：模型看到预算提示后可能调用 `new_context`，它会置 `pendingModelCompaction`，在滚动策略下变成 `project(reason="requested")`（没有可移除条目时宿主抛 `Explicit compression returned an empty plan` → 策略失败），在交接模式下则触发必然 400 的摘要检查点。现在滚动策略生效或模型命中交接列表时统一 `block`，并提示模型继续当前任务；经典模式普通模型放行。
+- **六级兜底裁剪**（`extension/in-turn-trim.mjs`，较 0.12.0 增加 4~6 级与更准的 token 估算）：
+  1. 较早的工具结果换成裁剪说明；2. 最近两条超长工具结果保留头部截断；3. 最旧优先成对丢弃完整工具交换（保留最近两对）；4. 过长工具调用参数换占位对象 `{_trimmed:"参数已裁剪"}`（保留 id 与结果配对）；5. 较早用户消息换说明、过长助手正文按 1200 字符截断（最近一条用户消息保留）；6. 最后一条用户消息保留头尾截断，仍不够再把助手正文压到 300 字符。
+  - token 估算改为按 ASCII 4.5 字符/token、非 ASCII 1.15 字符/token 保守折算，只在估算节省达到 `tokens − (threshold−25%)·hardLimit` 时停止，避免中文场景过度裁剪，同时保证仍在阈值内。
+  - 不改 system 消息、不产生孤立 toolResult、不改写原始会话记录。
+- **策略 `project` 异常兜底**：`project()` 内部任何异常都退回 `{ operations: [] }`（未达预算时宿主直接放行），不让宿主判成“策略不可用”。
+- 版本 0.13.0（manifest、`RUNTIME_VERSION`、面板）。
+
+## 0.12.0 变更重点
+- **修复长任务中途 `CONTEXT_COMPACTION_FAILED: The selected context strategy failed or is unavailable`**：宿主 `Ld` 只把“最后一个正常结束（stop）的回答”之前的条目标为可移除；单个长任务连续调用几十个工具时，当前轮次的工具结果全部不可移除，滚动策略的 `omit/summarize` 无从下手，预算校验失败就会抛这条错误。
+- **活跃轮次工具结果裁剪（`extension/in-turn-trim.mjs` + 扩展 `context` 钩子）**：宿主的 `transformContext`（`context` 事件）在 `coordinator.project` 之前运行。滚动策略生效且上下文占用率达到 `contextThreshold` 时：
+  1. 较早的工具结果内容替换为一条 `[续航滚动窗口]` 裁剪说明（保留字符串/数组内容形态，保留 toolCallId 配对）；
+  2. 仍不够时，对最近两条里超过 6000 字符的结果保留头部并截断；
+  3. 仍不够时，按最旧优先成对丢弃完整的工具调用 + 结果交换，至少保留最近两组；不完整的一对、system/user 消息、原始会话记录一律不动。
+- 随后宿主的 `project()` 预算回到阈值内（返回空计划或只裁已完成前缀），请求照常发出，不再出现策略失败。
+- 版本 0.12.0（manifest、`RUNTIME_VERSION`、面板）。
+
 ## 0.11.0 变更重点
 - **根因修复：插件上下文策略“续航滚动窗口（不摘要）”**：PI-Desktop 0.25.2 新增 `contributes.contextStrategies` / `registerContextStrategy`。在宿主 **设置 → 上下文管理 → 压缩策略** 选择“续航滚动窗口（不摘要）· 续航压缩”后，宿主对该会话 `usesCheckpoints = false`，**不再运行会发出无工具摘要请求的检查点守卫**——交接模型在单个长任务里把上下文推过硬阈值时也不会再抛 `CONTEXT_COMPACTION_FAILED`。
 - **请求前滚动裁剪**：宿主在每个模型请求前调用本策略的 `project({reason, entries, budget}, context)`；占用率达到本插件 `contextThreshold`（或 `reason=requested`）时，按最旧优先把连续可移除的已完成条目移出本次请求，并把首段替换成一条“续航滚动窗口”说明（`summarize`），后续段用 `omit`；目标裁到 `hardLimit` 的约 `contextThreshold−25%`，给投影估算留余量。条目成本用宿主 `context.estimate` 估算；不可移除/受保护条目一律不碰；`reason=manual` 时返回单个覆盖全部可移除条目的 `summarize`，供宿主手动检查点使用。
@@ -46,7 +85,7 @@ Context Guard 使用 PI-Desktop 原生压缩链路为长对话留出上下文空
    - “压缩无法恢复上限时新建继续会话”（默认开启）；
    - “启用历史索引与按需检索”（默认关闭）。
 5. 索引开启后，面板及 Agent 工具按当前工作区/调用会话项目范围检索；先看摘录，需要证据时再展开原文。关闭索引会停止采集，但保留的旧记录仍可在面板中按当前项目查询。
-6. 安装新版本后完整退出并重启 PI-Desktop，让 Agent 扩展加载 0.11.0；面板“实际运行扩展”应显示 `v0.11.0 ✓`。交接模式模型（如 pirten 的 gpt-6.3-astra / gpt-6.2-sol）请在主模型单元格点“交接”开关后再保存。
+6. 安装新版本后完整退出并重启 PI-Desktop，让 Agent 扩展加载 0.15.0；面板“实际运行扩展”应显示 `v0.15.0 ✓`。交接模式模型（如 pirten 的 gpt-6.3-astra / gpt-6.2-sol）请在主模型单元格点“交接”开关后再保存。
 7. **（0.25.2+ 强烈建议）根治长任务中途压缩失败**：进入宿主 **设置 → 上下文管理 → 压缩策略**，选择 **“续航滚动窗口（不摘要）· 续航压缩”**。该设置对所有会话生效：宿主不再运行摘要检查点（不再向拒绝无工具的提供方发 400 摘要请求），改由本插件滚动窗口裁剪旧轮次；交接模型仍按轮次阈值生成并校验 `HANDOFF.md` 后续接。改回“pi-desktop 压缩”即可恢复宿主摘要压缩。
 
 建议使用 **90 轮 / 80%**（交接模型 78~80 轮）。宿主必须启用自身上下文压缩；本插件不会更改宿主配置。

@@ -46,15 +46,22 @@ function limitDue(telemetry, settings, control = {}) {
   const baseline = Math.max(control.lastCompactAt || 0, telemetry.lastCompactAt || 0, control.handoffAt || 0);
   return telemetry?.limitExceeded === true && settings.rescueOnLimit && (telemetry.limitAt || 0) > baseline;
 }
+function providerCallsDue(telemetry, control = {}) {
+  if (telemetry?.providerCallsExhausted !== true) return false;
+  const baseline = Math.max(control.lastCompactAt || 0, telemetry.lastCompactAt || 0, control.handoffAt || 0);
+  return (telemetry.limitAt || 0) > baseline;
+}
 function handoffDue(telemetry, settings, control = {}) {
   const count = countOf(telemetry, control);
-  return limitDue(telemetry, settings, control) || handoffContextDue(telemetry, settings, control)
+  return limitDue(telemetry, settings, control) || providerCallsDue(telemetry, control)
+    || handoffContextDue(telemetry, settings, control)
     || (count !== null && count >= settings.threshold);
 }
 // 滚动窗口策略生效时上下文由策略投影处理：不再按占用率交接，只保留轮次阈值与上限救援。
 function strategyHandoffDue(telemetry, settings, control = {}) {
   const count = countOf(telemetry, control);
-  return limitDue(telemetry, settings, control) || (count !== null && count >= settings.threshold);
+  return limitDue(telemetry, settings, control) || providerCallsDue(telemetry, control)
+    || (count !== null && count >= settings.threshold);
 }
 function createSystemEngine({ getSettings, readTelemetry, readControl, writeControl, getCapabilities, invoke, handoff = null, now = Date.now, delay = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   const flights = new Map();
@@ -100,8 +107,8 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     if (strategyActive) {
       // 宿主已选中本插件的滚动窗口策略：经典摘要检查点停机（usesCheckpoints=false），这里只做状态展示与轮次交接。
       if (mode === "none") {
-        if (!settings.enabled) return { ...base, phase: "disabled", message: "自动规则已关闭；上下文仍由交接滚动策略处理，不会调用摘要压缩。" };
-        return { ...base, phase: "strategy", message: "交接滚动策略生效：上下文由插件滚动窗口处理，不调用摘要压缩。" };
+        if (!settings.enabled) return { ...base, phase: "disabled", message: "自动规则已关闭；宿主所选插件上下文策略仍生效：普通模型只在超出窗口时应急裁剪，不会调用摘要压缩。" };
+        return { ...base, phase: "strategy", message: "插件上下文策略生效：滚动窗口只作用于交接模式模型；当前普通模型不主动裁剪，仅在上下文超出窗口时应急裁剪（宿主摘要压缩在该策略下停用）。" };
       }
       if (handoff?.isRunning?.(sessionId) || flights.has(sessionId)) return { ...base, phase: "handoffPreparing", message: "正在原会话准备并校验 HANDOFF.md；完成前不会启动新会话。" };
       try {
@@ -197,7 +204,9 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
         : { ok: false, code: "NOT_DUE", message: "尚未达到交接阈值，跳过。" };
     }
     if (previous.blocked && previous.settingsSignature === sig && (previous.handoffBlockedAt || 0) > (previous.handoffAt || 0)
-      && (!previous.retryAt || now() < previous.retryAt)) {
+      && (!previous.retryAt || now() < previous.retryAt)
+      // 提供方“会话 API 调用上限”已耗尽时准备回合永远无法成功，冷却不再阻挡降级交接。
+      && telemetry.providerCallsExhausted !== true) {
       return { ok: false, code: "COOLDOWN", message: "上次交接未成功，冷却中；请稍后重试或手动新建会话。" };
     }
     try {
@@ -350,8 +359,9 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     const count = countOf(telemetry, control);
     const context = mode === "none" ? contextDue(telemetry, settings, control) : strategyActive ? false : handoffContextDue(telemetry, settings, control);
     const limit = limitDue(telemetry, settings, control);
+    const providerCalls = providerCallsDue(telemetry, control);
     if (mode === "none" && event.reason === "error" && !limit && !context) return;
-    if (!limit && !context && !(count !== null && count >= settings.threshold)) return;
+    if (!limit && !context && !providerCalls && !(count !== null && count >= settings.threshold)) return;
     let result;
     for (let attempt = 0; attempt < 3; attempt++) {
       if (disposed) return;
@@ -375,7 +385,7 @@ function createSystemEngine({ getSettings, readTelemetry, readControl, writeCont
     const count = countOf(telemetry, control);
     const limit = limitDue(telemetry, settings, control);
     const context = mode === "none" ? contextDue(telemetry, settings, control) : strategyActive ? false : handoffContextDue(telemetry, settings, control);
-    if (!context && !limit && !(count !== null && count >= settings.threshold)) return;
+    if (!context && !limit && !providerCallsDue(telemetry, control) && !(count !== null && count >= settings.threshold)) return;
     const result = await compact(sessionId, { expectedSignature: signature(settings) });
     if (mode !== "none") return result;
     if (limit && result?.ok !== true) return withHandoff(sessionId, settings, result, "limit");

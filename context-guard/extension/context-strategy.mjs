@@ -1,11 +1,18 @@
 // PI-Desktop 0.25.2+ 插件上下文策略：滚动窗口（不做模型摘要）。
 // 宿主在“设置 → 上下文管理 → 压缩策略”选择本策略后，usesCheckpoints 为 false，
-// 宿主自身的摘要检查点（会向拒绝无工具请求的提供方发 400 并抛 CONTEXT_COMPACTION_FAILED）不再运行；
-// 每个模型请求前宿主调用 project()，由本模块返回 omit/summarize 计划把较早的已完成条目移出本次请求。
+// 宿主自身的摘要检查点（会向拒绝无工具请求的提供方发 400 并抛 CONTEXT_COMPACTION_FAILED）不再运行。
+// 滚动窗口只作用于交接模式模型（handoffModels 命中，含身份待核对）；
+// 普通模型不主动裁剪，只有上下文超出窗口硬上限时才做应急裁剪，避免策略校验失败。
+import config from "../config.cjs";
+
+const { handoffMode } = config;
 export const STRATEGY_ID = "rollover";
 export const STRATEGY_QUALIFIED_ID = "plugin:local.context-guard/rollover";
 const STRATEGY_NAME = "续航滚动窗口（不摘要）";
-const STRATEGY_DESCRIPTION = "不调用模型摘要：上下文接近上限时把较早的已完成轮次移出本次请求，并附一条说明保留续接线索（宿主 0.25.2+，对所有会话生效）。";
+const STRATEGY_DESCRIPTION = "只对交接模式模型做滚动裁剪（不调用模型摘要）；普通模型不主动裁剪，仅在上下文超出窗口时应急裁剪（宿主 0.25.2+）。";
+// 普通模型的应急裁剪：只有超过窗口硬上限时才触发，裁到窗口的 85% 留出估算余量。
+export const NORMAL_EMERGENCY_TRIGGER_PERCENT = 100;
+export const NORMAL_EMERGENCY_TARGET_PERCENT = 85;
 
 const DEFAULT_TRIGGER_PERCENT = 80;
 const TARGET_GAP_PERCENT = 25;
@@ -79,8 +86,12 @@ export function planRollover(input = {}) {
   const tokens = Number(budget.tokens);
   if (!(hardLimit > 0) || !(tokens > 0)) return { operations: [] };
   const settings = input.settings && typeof input.settings === "object" ? input.settings : {};
-  const triggerPercent = clamp(integer(settings.contextThreshold, DEFAULT_TRIGGER_PERCENT), 40, 95);
-  const targetPercent = Math.max(MIN_TARGET_PERCENT, triggerPercent - TARGET_GAP_PERCENT);
+  const triggerPercent = Number.isFinite(Number(input.triggerPercent))
+    ? clamp(Number(input.triggerPercent), 10, 100)
+    : clamp(integer(settings.contextThreshold, DEFAULT_TRIGGER_PERCENT), 40, 95);
+  const targetPercent = Number.isFinite(Number(input.targetPercent))
+    ? Math.min(triggerPercent, Math.max(5, Number(input.targetPercent)))
+    : Math.max(MIN_TARGET_PERCENT, triggerPercent - TARGET_GAP_PERCENT);
   const trigger = Math.floor(hardLimit * triggerPercent / 100);
   const target = Math.floor(hardLimit * targetPercent / 100);
   const requested = reason === "requested";
@@ -129,15 +140,25 @@ export function createRolloverStrategy({ readSettings, state = {}, now = Date.no
     async project(input, context) {
       let settings = null;
       try { settings = typeof readSettings === "function" ? readSettings() : null; } catch { settings = null; }
-      const shared = state && typeof state === "object" ? state : {};
-      shared.settings = settings;
-      return planRollover({
-        reason: input?.reason,
-        entries: input?.entries,
-        budget: input?.budget,
-        settings,
-        estimate: context?.estimate,
-      });
+      try {
+        const shared = state && typeof state === "object" ? state : {};
+        shared.settings = settings;
+        const modelMode = handoffMode(shared.model, settings);
+        const handoffLike = modelMode !== "none";
+        shared.modelMode = modelMode;
+        return planRollover({
+          reason: input?.reason,
+          entries: input?.entries,
+          budget: input?.budget,
+          settings,
+          estimate: context?.estimate,
+          // 滚动窗口只给交接模式模型（含身份待核对）；普通模型仅在超出窗口硬上限时应急裁剪。
+          ...(handoffLike ? {} : { triggerPercent: NORMAL_EMERGENCY_TRIGGER_PERCENT, targetPercent: NORMAL_EMERGENCY_TARGET_PERCENT }),
+        });
+      } catch {
+        // 任何意外都不能让宿主把请求判成“策略不可用”：退回空计划（未达预算时宿主直接放行）。
+        return { operations: [] };
+      }
     },
     // 与宿主默认策略一致：不在检查点里额外保留裸历史消息。
     retain() { return []; },

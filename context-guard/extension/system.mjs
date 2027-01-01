@@ -1,15 +1,25 @@
 import { randomUUID } from "node:crypto";
 import config from "../config.cjs";
 import bindings from "../provider-binding.cjs";
+import { trimActiveTurnMessages } from "./in-turn-trim.mjs";
 const { bindModel, matchingIssue } = bindings;
 const { normalize, systemTriggerMatches, signature, RUNTIME_VERSION, handoffMode } = config;
 const PLUGIN_ID = "local.context-guard";
 
+function errorText(message) {
+  return [message?.errorMessage, message?.error?.code, message?.error?.message,
+    ...(Array.isArray(message?.content) ? message.content.filter(block => block?.type === "text").map(block => block.text) : [])]
+    .filter(value => typeof value === "string").join("\n");
+}
+// 提供方“会话 API 调用次数上限”（例如 pirten: This session has reached its limit of 100 API calls）。
+export function apiCallLimitError(message) {
+  if (message?.stopReason !== "error" && message?.status !== "error") return false;
+  return /reached its limit of\s*\d+\s*api calls|api calls\.\s*calls carry over/i.test(errorText(message));
+}
 export function limitError(message) {
   if (message?.stopReason !== "error" && message?.status !== "error") return false;
-  const text = [message.errorMessage, message.error?.code, message.error?.message,
-    ...(Array.isArray(message.content) ? message.content.filter(block => block?.type === "text").map(block => block.text) : [])].filter(value => typeof value === "string").join("\n");
-  return /session_turn_limit_exceeded|this conversation has reached\s+\d+\s+model turns|当前会话模型已回复\s*100\s*轮|context_length_exceeded|context_window_exceeded|maximum context length|prompt is too long/i.test(text);
+  if (apiCallLimitError(message)) return true;
+  return /session_turn_limit_exceeded|this conversation has reached\s+\d+\s+model turns|当前会话模型已回复\s*100\s*轮|context_length_exceeded|context_window_exceeded|maximum context length|prompt is too long/i.test(errorText(message));
 }
 
 const numeric = value => Number.isSafeInteger(value) && value >= 0;
@@ -63,6 +73,7 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
     if (numeric(serial) && serial <= state.requestSerial) state.checkpointSerial = Math.max(state.checkpointSerial, serial);
     state.limitExceeded = false; state.limitAt = 0; state.queued = false; state.queuedAt = null;
     state.countExact = true; state.blockedSignature = null; state.failures = 0; state.retryAt = 0;
+    state.providerCallsExhausted = false; state.handoffPreparing = false;
     state.contextUsage = null; state.contextObservedAt = 0; state.contextResetPending = true;
   }
   function stateFor(ctx) {
@@ -79,6 +90,8 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
         lastCompactAt: valid ? previous.lastCompactAt || null : null,
         contextUsage: null, contextObservedAt: 0, contextResetPending: false,
         limitExceeded: valid && previous.limitExceeded === true, limitAt: valid ? previous.limitAt || 0 : 0,
+        providerCallsExhausted: valid && previous.providerCallsExhausted === true,
+        handoffPreparing: false,
         lastHandoffAt: valid ? previous.lastHandoffAt || null : null,
         blockedSignature: null, failures: 0, retryAt: 0 });
     }
@@ -107,7 +120,7 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
       queued: state.queued, queuedAt: state.queuedAt, boundaryAvailable: typeof ctx.compact === "function",
       running: state.running, limitExceeded: state.limitExceeded, limitAt: state.limitAt,
       model, identityAfter: state.identityAfter || 0, handoffMode: mode === "handoff", handoffPending: mode === "pending",
-      contextStrategy: strategyActive(),
+      contextStrategy: strategyActive(), providerCallsExhausted: state.providerCallsExhausted === true,
       threshold: settings.threshold, contextThreshold: settings.contextThreshold, lastCompactAt: state.lastCompactAt, updatedAt: now(), settingsSignature: signature(settings) };
     try {
       const usage = Number.isFinite(state.contextUsage?.percent) ? ` · ${Math.round(state.contextUsage.percent)}%` : "";
@@ -216,17 +229,76 @@ export function createSystemTracker({ readSettings, readState = () => ({}), read
     turn_end(event, ctx, raw) {
       const state = stateFor(ctx); if (!state) return;
       if (limitError(event.message)) { state.limitExceeded = true; state.limitAt = now(); }
+      if (apiCallLimitError(event.message)) state.providerCallsExhausted = true;
       return boundary(ctx, state, raw);
     },
     message_end(event, ctx, raw) {
       const state = stateFor(ctx); if (!state) return;
       if (limitError(event.message)) { state.limitExceeded = true; state.limitAt = now(); }
+      if (apiCallLimitError(event.message)) state.providerCallsExhausted = true;
       return boundary(ctx, state, raw);
+    },
+    before_agent_start(event, ctx) {
+      // 区分插件自己的交接准备回合：该回合需要放行工具（写/读 HANDOFF.md），即使已达到交接停止阈值。
+      const state = stateFor(ctx); if (!state) return undefined;
+      const prompt = typeof event?.prompt === "string" ? event.prompt.trimStart() : "";
+      state.handoffPreparing = prompt.startsWith("这是续航插件在原会话发起的交接准备回合");
+      return undefined;
     },
     tool_result(_event, ctx, raw) {
       const state = stateFor(ctx); if (state) return boundary(ctx, state, raw);
     },
     agent_end: refresh,
+    tool_call(event, ctx, raw) {
+      const settings = normalize(raw);
+      const state = stateFor(ctx);
+      const model = state ? modelFor(ctx, state) : ctx?.model;
+      const handoffLike = handoffMode(model, settings) !== "none";
+      // 模型看到预算提示后可能调用宿主内置的 new_context：它会置 pendingModelCompaction，
+      // 在滚动策略下变成 project(reason="requested")（没有可移除条目时宿主直接判策略失败），
+      // 在交接模式下则触发必然 400 的摘要检查点——两种都统一拦截，改为提示模型继续当前任务。
+      if (event?.toolName === "new_context") {
+        if (strategyActive()) {
+          return { block: true, reason: handoffLike
+            ? "续接滚动窗口已接管上下文：请继续当前任务，不要调用 new_context；较早的工具结果会在请求前自动裁剪。"
+            : "当前使用插件的上下文策略（宿主摘要压缩已停用）：请继续当前任务，不要调用 new_context；超出窗口前会自动应急裁剪。" };
+        }
+        if (!settings.enabled) return undefined;
+        if (handoffLike) {
+          return { block: true, reason: "当前模型不使用宿主摘要压缩，new_context 会触发不可用的摘要检查点；请继续当前任务，交接由插件按轮次处理。" };
+        }
+        return undefined;
+      }
+      // 交接模型：达到轮次阈值后立刻停用工具循环，迫使本轮尽快结束（宿主只能在本轮空闲后运行交接准备回合），
+      // 同时给提供方“会话 100 次 API 调用”硬上限预留准备回合所需的调用次数（最多停在 80 轮）。
+      // 插件自己的交接准备回合（before_agent_start 标记）不受此限制。
+      if (settings.enabled && handoffLike && state && !state.handoffPreparing) {
+        const stopAt = Math.min(settings.threshold, 80);
+        const count = Math.max(0, state.requestSerial - state.checkpointSerial);
+        if (count >= stopAt) {
+          return { block: true, reason: `已到交接阈值（${count}/${settings.threshold} 轮）：请立即停止调用工具，用简短文字总结当前进展并结束本轮；插件会在本轮结束后生成 HANDOFF.md 并开启继续会话。` };
+        }
+      }
+      return undefined;
+    },
+    context(event, ctx, raw) {
+      // 宿主在 coordinator.project 之前先发 context 事件（transformContext）。滚动策略生效时：
+      // 交接模式模型（含身份待核对）按 contextThreshold 做六级滚动裁剪（长任务当前轮次没有可移除条目，
+      // project 的 omit/summarize 无从下手）；普通模型不主动裁剪，只在超出窗口硬上限时做应急裁剪。
+      if (!strategyActive()) return undefined;
+      const messages = event?.messages;
+      if (!Array.isArray(messages) || !messages.length) return undefined;
+      const usage = contextUsage(ctx);
+      if (!usage || usage.tokens === null || usage.contextWindow === null) return undefined;
+      const settings = normalize(raw);
+      const state = stateFor(ctx);
+      const model = state ? modelFor(ctx, state) : ctx?.model;
+      const handoffLike = handoffMode(model, settings) !== "none";
+      const trimmed = handoffLike
+        ? trimActiveTurnMessages(messages, { tokens: usage.tokens, hardLimit: usage.contextWindow, contextThreshold: settings.contextThreshold })
+        : trimActiveTurnMessages(messages, { tokens: usage.tokens, hardLimit: usage.contextWindow, triggerPercent: 100, targetPercent: 85 });
+      return trimmed ? { messages: trimmed } : undefined;
+    },
     agent_settled(_event, ctx, raw) {
       const state = stateFor(ctx); if (!state) return;
       state.running = false;

@@ -253,3 +253,45 @@ test("项目根目录未确认或 HANDOFF.md 指向多重硬链接时不发送�
   assert.equal(await readFile(other, "utf8"), "保留");
   assert.equal(f.calls.some(([name]) => name === "agent/prompt" || name === "session/create"), false);
 });
+test("提供方会话 API 调用上限：写降级自查 HANDOFF.md 再续接，不再向原会话发准备回合", async t => {
+  const projectPath = await mkdtemp(join(process.env.PI_SCRATCH_DIR, "context-guard-degraded-"));
+  const file = join(projectPath, "HANDOFF.md");
+  const calls = []; let control = {};
+  const row = { ...SUMMARY, projectPath };
+  const runner = createHandoffRunner({
+    now: () => 9000,
+    readTelemetry: async () => ({ sessionId: "src", providerCallsExhausted: true, limitAt: 5000 }),
+    readControl: async () => control, writeControl: async (_id, value) => { control = value; },
+    invoke: async (operation, args) => {
+      calls.push([operation, args[0]]);
+      if (operation === "session/list") return { sessions: [row] };
+      if (operation === "agent/getStatus") return { status: { isRunning: false } };
+      if (operation === "session/create") return { session: { id: "dst" } };
+      if (operation === "agent/prompt" && args[0].sessionId === "dst") return { accepted: true };
+      if (operation === "session/open") return {};
+      assert.fail(`unexpected ${operation}`);
+    },
+  });
+  t.after(async () => { runner.dispose(); await rm(projectPath, { recursive: true, force: true }); });
+  const result = await runner.run("src", { reason: "handoff" });
+  assert.equal(result.ok, true); assert.equal(result.sessionId, "dst");
+  assert.equal(calls.some(([name, arg]) => name === "agent/prompt" && arg.sessionId === "src"), false, "不再向耗尽额度的原会话发准备回合");
+  const text = await readFile(file, "utf8");
+  assert.match(text, /插件降级自查版/);
+  assert.match(text, /## 1\. 任务目标与验收口径/);
+  assert.match(text, /## 5\. 关键约束与已排雷事项/);
+  assert.match(text, /src/);
+  const marker = text.split(/\r?\n/, 1)[0];
+  const prompt = calls.find(([name, arg]) => name === "agent/prompt" && arg.sessionId === "dst")[1];
+  assert.ok(prompt.content.includes(marker));
+  assert.match(prompt.content, /降级自查版/);
+  assert.match(prompt.content, /调用次数上限/);
+  assert.equal(control.handoff.file, "HANDOFF.md"); assert.equal(control.handoff.degraded, true);
+  assert.match(result.message, /降级/);
+});
+test("交接文本的降级版说明未由原模型生成并仍要求先读 HANDOFF.md", () => {
+  const text = handoffText("s1", "handoff", "fixture-id", { degraded: true });
+  assert.match(text, /调用次数上限/); assert.match(text, /降级自查版/); assert.match(text, /必须使用读取工具打开 HANDOFF\.md/);
+  assert.match(text, /context-guard:fixture-id/);
+  assert.doesNotMatch(text, /插件已确认原会话完成交接准备/);
+});

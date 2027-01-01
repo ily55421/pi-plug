@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import config from "../config.cjs";
 import backend from "../system-engine.cjs";
 import { registerGuard } from "../extension/core.mjs";
-import { limitError } from "../extension/system.mjs";
+import { limitError, apiCallLimitError } from "../extension/system.mjs";
 const { createSystemEngine, countOf } = backend;
 function fixture(patch = {}) {
   let settings = { ...config.DEFAULTS, enabled: true, threshold: 2, ...patch };
@@ -512,4 +512,130 @@ test("引擎：滚动策略生效后不再按占用率交接，轮次阈值仍�
   assert.equal(status.phase, "strategy"); assert.equal(status.strategyActive, true);
   const manual = await plain.engine.compact("hs", { manual: true });
   assert.equal(manual.code, "STRATEGY_ACTIVE"); assert.equal(plain.compacts.length, 0); assert.equal(plain.calls.length, 0);
+});
+test("滚动策略生效：context 钩子在宿主 project 前裁掉活跃轮次的旧工具结果", async () => {
+  const settings = { ...config.DEFAULTS, enabled: true, threshold: 98, contextThreshold: 80, handoffModels: HANDOFF_RULE };
+  const strategyState = { active: true, model: null, sessionId: null };
+  const messages = [
+    { role: "user", content: "长任务" },
+    ...["t1", "t2", "t3"].map(id => ({ role: "toolResult", toolCallId: id, content: "x".repeat(100000) })),
+    { role: "assistant", content: [{ type: "toolCall", id: "t4", name: "Read", arguments: {} }] },
+    { role: "toolResult", toolCallId: "t4", content: "short" },
+  ];
+  const ctx = { model: { provider: "custom", id: "gpt-6.3-astra", api: "openai-responses" },
+    sessionManager: { getSessionId: () => "inflight", getBranch: () => [], getLeafId: () => null },
+    getContextUsage: () => ({ tokens: 170000, contextWindow: 190000, percent: 89 }),
+    compact() {}, isIdle: () => false, hasPendingMessages: () => false, ui: { setStatus() {} } };
+  const handlers = registerGuard({ on() {} }, { readSettings: () => settings, readState: () => ({}), readControl: () => ({}),
+    readBinding: () => null, publish: async () => {}, now: () => 12345, strategyState });
+  const result = await handlers.context({ type: "context", messages }, ctx);
+  assert.ok(result && Array.isArray(result.messages));
+  const textOf = content => typeof content === "string" ? content : content.map(block => block.text || "").join("\n");
+  assert.ok(textOf(result.messages[1].content).includes("[续航滚动窗口]"), "最旧工具结果换成裁剪说明");
+  assert.ok(textOf(result.messages[3].content).includes("已截断"), "较近的超长结果被截断");
+  assert.equal(result.messages.at(-1).content, "short", "最近工具结果保持完整");
+  assert.equal(messages[1].content.length, 100000, "不修改宿主传入的原始消息");
+  strategyState.active = false;
+  assert.equal(await handlers.context({ type: "context", messages }, ctx), undefined, "策略未激活时不干预上下文");
+});
+test("new_context 工具调用在滚动策略与交接模式下被拦截，普通模型放行", async () => {
+  const settings = { ...config.DEFAULTS, enabled: true, threshold: 2, handoffModels: HANDOFF_RULE };
+  const strategyState = { active: true, model: null, sessionId: null };
+  const ctx = { model: { provider: "custom", id: HANDOFF_MODEL, api: "openai-responses" },
+    sessionManager: { getSessionId: () => "handoff-s", getBranch: () => [], getLeafId: () => null }, ui: {} };
+  const handlers = registerGuard({ on() {} }, { readSettings: () => settings, readState: () => ({}), readControl: () => ({}),
+    readBinding: () => ({ sessionId: "handoff-s", providerId: HANDOFF_SERVICE, modelId: HANDOFF_MODEL, observedAt: 12345 }),
+    publish: async () => {}, now: () => 12345, strategyState });
+  const blockedStrategy = await handlers.tool_call({ toolName: "new_context", toolCallId: "c1" }, ctx);
+  assert.equal(blockedStrategy?.block, true, "滚动策略生效时拦截 new_context");
+  assert.match(blockedStrategy.reason, /续接滚动窗口/);
+  strategyState.active = false;
+  const blockedHandoff = await handlers.tool_call({ toolName: "new_context", toolCallId: "c2" }, ctx);
+  assert.equal(blockedHandoff?.block, true, "交接模式同样拦截 new_context");
+  assert.equal(await handlers.tool_call({ toolName: "Bash", toolCallId: "c3" }, ctx), undefined, "其他工具不受影响");
+  const plain = registerGuard({ on() {} }, { readSettings: () => ({ ...config.DEFAULTS, enabled: true, sourceModels: "" }),
+    readState: () => ({}), readControl: () => ({}), readBinding: () => null, publish: async () => {}, now: () => 12345 });
+  const plainCtx = { model: { provider: "custom", id: "gpt-6.1-sol", api: "openai-responses" },
+    sessionManager: { getSessionId: () => "plain", getBranch: () => [], getLeafId: () => null }, ui: {} };
+  assert.equal(await plain.tool_call({ toolName: "new_context", toolCallId: "c4" }, plainCtx), undefined, "经典模式普通模型放行");
+});
+test("滚动策略生效：普通模型不在阈值处裁剪，只在超出窗口硬上限时应急裁剪", async () => {
+  const settings = { ...config.DEFAULTS, enabled: true, threshold: 98, contextThreshold: 80, handoffModels: HANDOFF_RULE };
+  const strategyState = { active: true, model: null, sessionId: null };
+  const messages = [
+    { role: "user", content: "普通模型任务" },
+    { role: "toolResult", toolCallId: "t1", content: "x".repeat(100000) },
+  ];
+  let usage = { tokens: 170000, contextWindow: 190000, percent: 89 };
+  const ctx = { model: { provider: "custom", id: "gpt-6.1-sol", api: "openai-responses" },
+    sessionManager: { getSessionId: () => "normal-strategy", getBranch: () => [], getLeafId: () => null },
+    getContextUsage: () => usage, compact() {}, isIdle: () => false, hasPendingMessages: () => false, ui: { setStatus() {} } };
+  const handlers = registerGuard({ on() {} }, { readSettings: () => settings, readState: () => ({}), readControl: () => ({}),
+    readBinding: () => null, publish: async () => {}, now: () => 12345, strategyState });
+  assert.equal(await handlers.context({ type: "context", messages }, ctx), undefined, "89% 的普通模型不主动裁剪");
+  const blocked = await handlers.tool_call({ toolName: "new_context", toolCallId: "n1" }, ctx);
+  assert.equal(blocked?.block, true); assert.match(blocked.reason, /应急裁剪/);
+  usage = { tokens: 200000, contextWindow: 190000, percent: 105 };
+  const emergency = await handlers.context({ type: "context", messages }, ctx);
+  assert.ok(emergency && Array.isArray(emergency.messages), "超出窗口硬上限时应急裁剪");
+  const trimmedText = typeof emergency.messages[1].content === "string" ? emergency.messages[1].content : emergency.messages[1].content.map(block => block.text || "").join("\n");
+  assert.ok(trimmedText.includes("已截断") || trimmedText.includes("[续航滚动窗口]"), "应急裁剪生效");
+  assert.equal(messages[1].content.length, 100000, "不修改原始消息");
+});
+test("提供方会话 API 调用上限：识别为上限错误，驱动降级交接并绕过冷却", async () => {
+  const limitMessage = { stopReason: "error", errorMessage: 'custom API error (400): {"code":"invalid_request_error","message":"GPT This session has reached its limit of 100 API calls. Calls carry over across days and retries may count. Start a new session to continue.","type":"invalid_request_error"}' };
+  assert.equal(apiCallLimitError(limitMessage), true);
+  assert.equal(limitError(limitMessage), true);
+  assert.equal(apiCallLimitError({ stopReason: "error", errorMessage: "HTTP 503" }), false);
+  const settings = { ...config.DEFAULTS, enabled: true, threshold: 3, handoffModels: HANDOFF_RULE };
+  let telemetry = {}; let clock = 1000;
+  const strategyState = { active: true, model: null, sessionId: null };
+  const ctx = { model: { provider: "custom", id: HANDOFF_MODEL, api: "openai-responses" },
+    sessionManager: { getSessionId: () => "exhausted", getBranch: () => [], getLeafId: () => null },
+    modelRegistry: { find() {} }, getContextUsage: () => ({ percent: 10 }), compact() {}, isIdle: () => false, hasPendingMessages: () => false, ui: { setStatus() {} } };
+  const handlers = registerGuard({ on() {} }, { readSettings: () => settings, readState: () => telemetry, readControl: () => ({}),
+    readBinding: () => ({ sessionId: "exhausted", providerId: HANDOFF_SERVICE, modelId: HANDOFF_MODEL, observedAt: 1000 }),
+    publish: async value => { telemetry = value; }, now: () => ++clock, strategyState });
+  await handlers.turn_start({ turnIndex: 0 }, ctx);
+  await handlers.message_end({ message: limitMessage }, ctx);
+  assert.equal(telemetry.limitExceeded, true); assert.equal(telemetry.providerCallsExhausted, true);
+  // 即使 rescueOnLimit 关闭，提供方会话调用上限耗尽也应触发交接。
+  const f = handoffFixture({ threshold: 98, rescueOnLimit: false });
+  f.setTelemetry({ requestSerial: 1, providerCallsExhausted: true, limitAt: 5000 });
+  assert.equal((await f.engine.probe("hs")).code, "HANDOFF_STARTED");
+  // 之前准备失败造成 blocked/无重试冷却时，提供方上限标志应绕过冷却走降级交接。
+  const cooldown = handoffFixture({ threshold: 2 });
+  cooldown.behavior.outcome = { ok: false, code: "SESSION_SUMMARY_UNAVAILABLE", message: "无法读取会话摘要，未新建会话。" };
+  cooldown.setTelemetry({ requestSerial: 2 });
+  assert.equal((await cooldown.engine.probe("hs")).code, "SESSION_SUMMARY_UNAVAILABLE");
+  cooldown.behavior.outcome = { ok: true, sessionId: "dst", message: "已新建继续会话。" };
+  cooldown.setTelemetry({ providerCallsExhausted: true, limitAt: 10 ** 9 });
+  assert.equal((await cooldown.engine.probe("hs")).code, "HANDOFF_STARTED");
+});
+test("交接模型达到轮次阈值即停用工具循环（准备回合除外），给提供方调用上限留余量", async () => {
+  const settings = { ...config.DEFAULTS, enabled: true, threshold: 3, handoffModels: HANDOFF_RULE };
+  let telemetry = {}; let clock = 5000; const strategyState = { active: true, model: null, sessionId: null };
+  const ctx = { model: { provider: "custom", id: HANDOFF_MODEL, api: "openai-responses" },
+    sessionManager: { getSessionId: () => "stop-gate", getBranch: () => [], getLeafId: () => null },
+    modelRegistry: { find() {} }, getContextUsage: () => ({ percent: 20 }), compact() {}, isIdle: () => false, hasPendingMessages: () => false, ui: { setStatus() {} } };
+  const handlers = registerGuard({ on() {} }, { readSettings: () => settings, readState: () => telemetry, readControl: () => ({}),
+    readBinding: () => ({ sessionId: "stop-gate", providerId: HANDOFF_SERVICE, modelId: HANDOFF_MODEL, observedAt: 5000 }),
+    publish: async value => { telemetry = value; }, now: () => ++clock, strategyState });
+  await handlers.turn_start({ turnIndex: 0 }, ctx);
+  assert.equal(await handlers.tool_call({ toolName: "Bash", toolCallId: "b1" }, ctx), undefined, "阈值前工具正常");
+  await handlers.turn_start({ turnIndex: 1 }, ctx); await handlers.turn_start({ turnIndex: 2 }, ctx);
+  const blocked = await handlers.tool_call({ toolName: "Bash", toolCallId: "b2" }, ctx);
+  assert.equal(blocked?.block, true, "达到阈值后停用工具循环");
+  assert.match(blocked.reason, /交接阈值/);
+  // 插件自己的交接准备回合放行工具（需要写/读 HANDOFF.md）
+  await handlers.before_agent_start({ prompt: "这是续航插件在原会话发起的交接准备回合。不要继续开发" }, ctx);
+  assert.equal(await handlers.tool_call({ toolName: "Write", toolCallId: "w1" }, ctx), undefined, "准备回合允许使用工具");
+  // 普通用户新提示退出准备状态；普通模型不受停止阈值限制
+  await handlers.before_agent_start({ prompt: "普通用户新任务" }, ctx);
+  const normalCtx = { ...ctx, model: { provider: "custom", id: "gpt-6.1-sol", api: "openai-responses" },
+    sessionManager: { ...ctx.sessionManager, getSessionId: () => "normal-stop" } };
+  await handlers.turn_start({ turnIndex: 0 }, normalCtx);
+  await handlers.turn_start({ turnIndex: 1 }, normalCtx);
+  await handlers.turn_start({ turnIndex: 2 }, normalCtx);
+  assert.equal(await handlers.tool_call({ toolName: "Bash", toolCallId: "n1" }, normalCtx), undefined, "普通模型不限制工具");
 });

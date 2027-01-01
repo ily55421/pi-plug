@@ -114,21 +114,45 @@ test("manual（宿主检查点）：单个 summarize 覆盖全部可移除条目
   assert.equal(plan.operations[0].ids.includes("e5"), false);
 });
 
-test("createRolloverStrategy：激活/停用、project 读取设置并返回计划、retain 保持一致", async () => {
-  const state = { active: false };
-  const definition = createRolloverStrategy({ readSettings: () => ({ contextThreshold: 60 }), state, now: () => 42 });
+const HANDOFF_SETTINGS = { contextThreshold: 60, handoffModels: "provider-a::gpt-6.3-astra" };
+test("createRolloverStrategy：交接模型按阈值滚动，普通模型只在超出硬上限时应急裁剪", async () => {
+  const state = { active: false, model: { provider: "custom", configuredProviderId: "provider-a", id: "gpt-6.3-astra" } };
+  const definition = createRolloverStrategy({ readSettings: () => HANDOFF_SETTINGS, state, now: () => 42 });
   assert.equal(definition.id, "rollover");
   definition.activate({ setPrompt() { assert.fail("不应向每个请求注入固定引导语"); } });
   assert.equal(state.active, true); assert.equal(state.activatedAt, 42);
   const entries = makeEntries([{ text: "甲" }, { text: "乙" }, { text: "丙" }]);
   const plan = await definition.project({ reason: "request", entries, budget: { hardLimit: 1000, tokens: 700 } }, { estimate });
-  assert.equal(plan.operations.length, 1, "60% 阈值下 700/1000 应触发裁剪");
+  assert.equal(plan.operations.length, 1, "交接模型在 60% 阈值下 700/1000 应触发裁剪");
   validatePlan(entries, plan);
+  assert.equal(state.modelMode, "handoff");
+  // 身份待核对（只有模型 ID 匹配）同样按交接模型保护。
+  state.model = { provider: "custom", id: "gpt-6.3-astra" };
+  const pendingPlan = await definition.project({ reason: "request", entries, budget: { hardLimit: 1000, tokens: 700 } }, { estimate });
+  assert.equal(pendingPlan.operations.length, 1);
+  assert.equal(state.modelMode, "pending");
+  // 普通模型：低于硬上限（即使超过 contextThreshold）不裁剪。
+  state.model = { provider: "custom", id: "gpt-6.1-sol" };
+  const quiet = await definition.project({ reason: "request", entries, budget: { hardLimit: 1000, tokens: 900 } }, { estimate });
+  assert.deepEqual(quiet, { operations: [] });
+  assert.equal(state.modelMode, "none");
+  // 普通模型：超出窗口硬上限时应急裁剪到 85%，保证宿主校验通过。
+  const emergency = await definition.project({ reason: "request", entries, budget: { hardLimit: 1000, tokens: 1100 } }, { estimate });
+  validatePlan(entries, emergency);
+  assert.ok(emergency.operations.length >= 1);
   assert.deepEqual(definition.retain(), []);
   definition.deactivate();
   assert.equal(state.active, false);
-  // 设置读取失败时按默认阈值处理，不抛错。
-  const broken = createRolloverStrategy({ readSettings: () => { throw new Error("no file"); }, state: {}, estimate });
-  const safe = await broken.project({ reason: "request", entries, budget: { hardLimit: 1000, tokens: 900 } }, { estimate });
+});
+test("createRolloverStrategy：设置读取失败或意外数据都不抛错，退回空计划", async () => {
+  const entries = makeEntries([{ text: "甲" }, { text: "乙" }, { text: "丙" }]);
+  const broken = createRolloverStrategy({ readSettings: () => { throw new Error("no file"); }, state: { model: { provider: "custom", configuredProviderId: "provider-a", id: "gpt-6.3-astra" } }, estimate });
+  // 设置读不到时无法确认交接列表，按普通模型处理：只在超出硬上限时应急裁剪。
+  const safe = await broken.project({ reason: "request", entries, budget: { hardLimit: 1000, tokens: 1100 } }, { estimate });
   validatePlan(entries, safe);
+  assert.ok(safe.operations.length >= 1, "设置读取失败时按普通模型应急策略裁剪");
+  // 任何意外数据都不能让 project 抛错（宿主会因此判策略不可用）：退回空计划。
+  const hostile = new Proxy([{ id: "e1" }], { get(target, property) { if (property === "length") throw new Error("boom"); return Reflect.get(target, property); } });
+  const fallback = await broken.project({ reason: "request", entries: hostile, budget: { hardLimit: 1000, tokens: 900 } }, { estimate });
+  assert.deepEqual(fallback, { operations: [] });
 });

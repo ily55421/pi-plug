@@ -53,4 +53,42 @@ function preparationText(token) {
   ].join("\n");
 }
 
-module.exports = { handoffPath, verifyHandoffFile, preparationText, markerFor };
+// 降级交接文件：仅在原会话已无法再调用模型（例如提供方每会话 100 次 API 调用上限已耗尽）时，
+// 由插件按同一标记/章节格式写入“自查指引”，让续接会话仍能通过“先落盘再续接”的校验并自行核对项目状态。
+async function writeDegradedHandoff(projectPath, { token, sessionId, title, providerId, modelId }) {
+  if (typeof token !== "string" || !token) throw new Error("缺少交接标记。");
+  const file = await handoffPath(projectPath);
+  const who = [providerId, modelId].filter(value => typeof value === "string" && value.trim()).join(" / ");
+  const heading = typeof title === "string" && title.trim() ? `${sessionId}（${title.trim()}）` : sessionId;
+  const lines = [
+    markerFor(token),
+    "# 任务交接单（插件降级自查版）",
+    "",
+    "## 1. 任务目标与验收口径",
+    `- 原会话：${heading}${who ? `；模型：${who}` : ""}`,
+    "- 原会话已达到提供方“会话 API 调用次数上限”，无法再调用模型；插件无法读取对话正文，本文件由插件按固定格式写入，不是原模型生成的进度总结。请在新会话中先向用户确认当前任务目标与验收口径，并核对项目内既有任务清单与文档。",
+    "",
+    "## 2. 已完成改动",
+    "- 未核实：请以项目根目录的 git 状态与差异（例如 git status、git diff）以及任务清单为准，逐项确认哪些改动已经完成。插件不读取会话正文，不在此列出未经核实的文件。",
+    "",
+    "## 3. 已验证状态",
+    "- 未验证：不要假设任何测试或构建已通过；请按项目要求重新核验，并记录真实结果。",
+    "",
+    "## 4. 下一步立刻执行",
+    "1. 读取本文件并核对项目现状（git 状态、任务清单、最近改动）。",
+    "2. 向用户确认要继续的具体目标与验收标准。",
+    "3. 只从确认过的未完成事项继续；已完成且验证过的部分不要重做。",
+    "",
+    "## 5. 关键约束与已排雷事项",
+    "- 不要在原会话继续发送任务：它的提供方会话调用额度已耗尽，继续只会再次报错。",
+    "- 本文件是降级自查指引，不含未经核实的完成结论；不要把它当作已交接完成的证明。",
+    "",
+  ];
+  const text = lines.join("\n");
+  if (Buffer.byteLength(text, "utf8") > MAX_BYTES) throw new Error("降级交接文件超过大小上限。");
+  const handle = await open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW || 0), 0o644);
+  try { await handle.writeFile(text, "utf8"); } finally { await handle.close(); }
+  return file;
+}
+
+module.exports = { handoffPath, verifyHandoffFile, preparationText, markerFor, writeDegradedHandoff };
